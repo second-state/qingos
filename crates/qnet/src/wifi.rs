@@ -241,12 +241,13 @@ pub fn power_save(ifname: &str, on: bool) -> Result<()> {
 
 /// 连一次。握手帧等超时了再来一次：第一帧可能在我们开始听以前就过去了
 /// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。只多试一次。
-/// 口令错多半看得出来（[`wpa::handshake_from`]），那就不再试。
+/// 看着像口令错的也再试一次：热点没收到我们的第 2 帧，和口令错，在我们这头看是一样的
+/// （12-28 dragon 的掌机连 iPhone 热点：口令没错，头两次说口令错，第三次连上）。口令真错时晚几秒才说。
 pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     let started = Instant::now();
     match connect_once(ifname, cfg, timeout) {
-        Err(e) if format!("{e:#}").contains("timeout waiting for a handshake frame") => {
-            eprintln!("[wifi] timeout waiting for a handshake frame, disconnecting and trying once more");
+        Err(e) if wpa::worth_retry(&format!("{e:#}")) => {
+            eprintln!("[wifi] {e:#}, disconnecting and trying once more");
             let _ = disconnect(ifname);
             std::thread::sleep(Duration::from_millis(500));
             connect_once(ifname, cfg, timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(15)))
@@ -314,7 +315,16 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
 
     // 3. 四次握手。
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
-    let keys = wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline.min(Instant::now() + HANDSHAKE))?;
+    let keys = match wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline.min(Instant::now() + HANDSHAKE)) {
+        Ok(k) => k,
+        Err(e) => {
+            // 热点在握手中间断开过的话，记下原因码：查为什么没连上要靠它。
+            if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_millis(50)) {
+                eprintln!("[wifi] disconnected during the handshake: reason {reason}{}", if by_ap { ", by the access point" } else { "" });
+            }
+            return Err(e);
+        }
+    };
 
     // 4. 装钥匙，放行。
     s.new_key_pairwise(idx, &bss.bssid, &keys.tk)?;
@@ -1150,6 +1160,21 @@ pub mod wpa {
         }
     }
 
+    /// 握手要的两样：收一帧、发一帧。测试里换成假的热点。
+    pub trait Wire {
+        fn recv(&self, deadline: Instant) -> Result<Vec<u8>>;
+        fn send_to(&self, dst: &[u8; 6], frame: &[u8]) -> Result<()>;
+    }
+
+    impl Wire for Eapol {
+        fn recv(&self, deadline: Instant) -> Result<Vec<u8>> {
+            Eapol::recv(self, deadline)
+        }
+        fn send_to(&self, dst: &[u8; 6], frame: &[u8]) -> Result<()> {
+            Eapol::send_to(self, dst, frame)
+        }
+    }
+
     /// EAPOL‑Key 帧的字段（RSN 描述符）。
     #[derive(Debug, Clone, PartialEq)]
     pub struct KeyFrame {
@@ -1242,7 +1267,7 @@ pub mod wpa {
     }
 
     /// 四次握手。热点发 1，我们答 2，热点发 3（带组播钥匙），我们答 4。
-    pub fn handshake(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], deadline: Instant) -> Result<Keys> {
+    pub fn handshake(sock: &impl Wire, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], deadline: Instant) -> Result<Keys> {
         // 第 1 帧：带热点的随机数。
         let m1 = loop {
             let f = sock.recv(deadline)?;
@@ -1259,11 +1284,18 @@ pub mod wpa {
     }
 
     /// 第 2 帧答了几次，热点还是重发第 1 帧，就算口令不对。
-    const ANSWERS: u32 = 3;
+    const ANSWERS: usize = 3;
+    /// 同时要过了这么久：有的热点重发得很快，几帧之内还来不及收到我们的第 2 帧，不能就算口令不对。
+    const ANSWERS_IN: Duration = Duration::from_millis(1500);
+
+    /// 握手的这个错值不值得断开再试一次：都可能只是丢了帧。
+    pub fn worth_retry(why: &str) -> bool {
+        ["timeout waiting for a handshake frame", "handshake message 2", "handshake message 3 after", "MIC of handshake message 3"].iter().any(|k| why.contains(k))
+    }
 
     /// 已经收到第 1 帧，接着握手：连着网时热点重新握手也走这里。
     /// 口令不对时热点不认第 2 帧的 MIC，也不说，只重发第 1 帧。没收到第 2 帧也是重发：所以每次都再答，答够了才算口令不对。
-    pub fn handshake_from(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], m1: &KeyFrame, deadline: Instant) -> Result<Keys> {
+    pub fn handshake_from(sock: &impl Wire, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], m1: &KeyFrame, deadline: Instant) -> Result<Keys> {
         let rng = ring::rand::SystemRandom::new();
         let mut snonce = [0u8; 32];
         ring::rand::SecureRandom::fill(&rng, &mut snonce).map_err(|_| anyhow!("cannot get random numbers"))?;
@@ -1275,32 +1307,41 @@ pub mod wpa {
             sock.send_to(&ap, &m2)?;
             Ok(ptk)
         };
-        let (mut keys, mut first, mut answers) = (answer(&m1.nonce, m1.replay)?, m1.replay, 1);
+        // 每答一次记下那次的钥匙和重放计数：热点重发第 1 帧时可能换随机数，它的第 3 帧却可能是答前一次的
+        // （重发的第 1 帧和我们的第 2 帧在路上错过）。只留最后一次的钥匙，MIC 就对不上，口令对也连不上。
+        let started = Instant::now();
+        let mut tries = vec![(answer(&m1.nonce, m1.replay)?, m1.replay)];
+        let mut bad_mic = false;
         // 第 3 帧：验 MIC，解出组播钥匙。
-        let m3 = loop {
+        let (keys, m3) = loop {
+            let answers = tries.len();
             let f = match sock.recv(deadline) {
+                Err(_) if bad_mic && Instant::now() >= deadline => bail!("the MIC of handshake message 3 does not match"),
                 Err(_) if answers > 1 && Instant::now() >= deadline => bail!("no handshake message 3 after {answers} answers: probably a wrong password"),
                 f => f?,
             };
             let Some(k) = parse(&f) else { continue };
             if is_msg1(&k) {
-                if answers >= ANSWERS {
+                if answers >= ANSWERS && started.elapsed() >= ANSWERS_IN {
                     bail!("the access point did not accept handshake message 2 ({answers} times): probably a wrong password");
                 }
-                (keys, first) = (answer(&k.nonce, k.replay)?, k.replay);
-                answers += 1;
+                tries.push((answer(&k.nonce, k.replay)?, k.replay));
+                eprintln!("[wifi] the access point sent handshake message 1 again, answered ({} times)", tries.len());
                 continue;
             }
             if k.key_info & KI_PAIRWISE == 0 || k.key_info & KI_MIC == 0 || k.key_info & KI_INSTALL == 0 {
                 continue;
             }
-            if mic(&keys[..16], &f) != k.mic {
-                bail!("the MIC of handshake message 3 does not match: probably a wrong password");
-            }
-            if k.replay <= first {
+            // 对不上的不收，接着等：热点会重发。热点肯发第 3 帧，就是认了我们的第 2 帧，所以这不说明口令错。
+            let Some((keys, first)) = tries.iter().rev().find(|(keys, _)| mic(&keys[..16], &f) == k.mic) else {
+                eprintln!("[wifi] the MIC of handshake message 3 does not match, waiting for another one");
+                bad_mic = true;
+                continue;
+            };
+            if k.replay <= *first {
                 continue;
             }
-            break k;
+            break (*keys, k);
         };
         let (kck, kek, tk) = (&keys[..16], &keys[16..32], &keys[32..48]);
         let plain = if m3.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &m3.data).ok_or_else(|| anyhow!("cannot unwrap the group key"))? } else { m3.data.clone() };
@@ -1567,6 +1608,89 @@ mod tests {
         let k2 = wpa::parse(&f).unwrap();
         assert_eq!(wpa::mic(&kck, &f), k2.mic);
         assert!(wpa::parse(&[0u8; 10]).is_none());
+    }
+
+    /// 假的热点：先发排好的第 1 帧，收到第 2 帧就验，`accept` 说认第几次答的，认了就发第 3 帧。
+    struct FakeAp {
+        pmk: [u8; 32],
+        nonces: Vec<[u8; 32]>,
+        accept: Option<usize>,
+        queue: std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>,
+        answers: std::cell::Cell<usize>,
+        done: std::cell::Cell<bool>,
+    }
+
+    const STA: [u8; 6] = [2; 6];
+    const AP: [u8; 6] = [4; 6];
+
+    impl FakeAp {
+        fn new(password: &str, nonces: Vec<[u8; 32]>, accept: Option<usize>) -> FakeAp {
+            let ki = wpa::KI_VERSION_2 | wpa::KI_PAIRWISE | wpa::KI_ACK;
+            let queue = nonces.iter().enumerate().map(|(i, n)| wpa::build(ki, i as u64 + 1, n, &[])).collect();
+            FakeAp { pmk: wpa::pmk(password, b"phone"), nonces, accept, queue: std::cell::RefCell::new(queue), answers: Default::default(), done: Default::default() }
+        }
+    }
+
+    impl wpa::Wire for FakeAp {
+        fn recv(&self, deadline: Instant) -> Result<Vec<u8>> {
+            if let Some(f) = self.queue.borrow_mut().pop_front() {
+                return Ok(f);
+            }
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            bail!("timeout waiting for a handshake frame")
+        }
+
+        fn send_to(&self, _dst: &[u8; 6], frame: &[u8]) -> Result<()> {
+            let k = wpa::parse(frame).unwrap();
+            if k.key_info & wpa::KI_SECURE != 0 {
+                self.done.set(true);
+                return Ok(());
+            }
+            let n = self.answers.replace(self.answers.get() + 1);
+            if self.accept != Some(n) {
+                return Ok(());
+            }
+            let ptk = wpa::ptk(&self.pmk, &AP, &STA, &self.nonces[n], &k.nonce);
+            if wpa::mic(&ptk[..16], frame) != k.mic {
+                return Ok(()); // 口令不对：热点不说话
+            }
+            let mut kde = vec![0xdd, 22, 0x00, 0x0F, 0xAC, 0x01, 0x01, 0x00];
+            kde.extend_from_slice(&[7u8; 16]);
+            let ki = wpa::KI_VERSION_2 | wpa::KI_PAIRWISE | wpa::KI_INSTALL | wpa::KI_ACK | wpa::KI_MIC | wpa::KI_SECURE | wpa::KI_ENCRYPTED;
+            let mut m3 = wpa::build(ki, 50, &self.nonces[n], &wpa::aes_key_wrap(&ptk[16..32].try_into().unwrap(), &kde));
+            wpa::sign(&ptk[..16], &mut m3);
+            // 排在已经在路上的第 1 帧后面。
+            self.queue.borrow_mut().push_back(m3);
+            Ok(())
+        }
+    }
+
+    fn shake(ap: &FakeAp) -> Result<wpa::Keys> {
+        wpa::handshake(ap, &wpa::pmk("right-password", b"phone"), STA, AP, Instant::now() + Duration::from_millis(100))
+    }
+
+    /// 热点换了随机数重发第 1 帧，第 3 帧却是答第一次的：照样连上。
+    #[test]
+    fn message_3_may_answer_an_earlier_message_1() {
+        let ap = FakeAp::new("right-password", vec![[1; 32], [2; 32]], Some(0));
+        assert_eq!(shake(&ap).unwrap().gtk, vec![7; 16]);
+        assert!(ap.done.get(), "回了第 4 帧");
+    }
+
+    /// 热点一口气重发好几帧，不能就算口令不对。
+    #[test]
+    fn a_burst_of_message_1_is_not_a_wrong_password() {
+        let ap = FakeAp::new("right-password", vec![[1; 32]; 5], Some(4));
+        assert!(shake(&ap).is_ok());
+    }
+
+    /// 口令真错：说得出来，而且会再试一次。
+    #[test]
+    fn a_wrong_password_is_still_named() {
+        let e = shake(&FakeAp::new("other-password", vec![[1; 32]; 3], Some(0))).err().unwrap().to_string();
+        assert!(e.contains("probably a wrong password"), "{e}");
+        assert!(wpa::worth_retry(&e));
+        assert!(!wpa::worth_retry("cannot find the access point \"phone\""));
     }
 
     fn bss(ssid: &str, dbm: i32, security: Security) -> nl::Bss {

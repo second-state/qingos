@@ -249,7 +249,7 @@ pub use tap::Tap;
 #[cfg(target_os = "linux")]
 mod tap {
     use super::*;
-    use crate::{ifconfig, wifi};
+    use crate::{ifconfig, wifi, wifi::Radio};
     use anyhow::{Context, Result};
     use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
     use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -268,25 +268,28 @@ mod tap {
     }
 
     impl Tap {
-        /// 开发者模式下开始录 `idx` 这块网卡。开不了只写日志，不耽误连网。
-        pub fn start(idx: u32) -> Option<Tap> {
-            if std::env::var("QING_DEV").as_deref() != Ok("1") {
+        /// 开发者模式下，照 `radio` 在 `idx` 这块网卡旁边开监听网卡。开不了只写日志，不耽误连网。
+        pub(crate) fn start(idx: u32, radio: Radio) -> Option<Tap> {
+            if radio == Radio::Quiet || std::env::var("QING_DEV").as_deref() != Ok("1") {
                 return None;
             }
-            Tap::open(idx).map_err(|e| eprintln!("[wifi-tap] cannot record the radio: {e:#}")).ok()
+            Tap::open(idx, radio == Radio::Recorded).map_err(|e| eprintln!("[wifi-tap] cannot record the radio: {e:#}")).ok()
         }
 
-        fn open(idx: u32) -> Result<Tap> {
+        fn open(idx: u32, record: bool) -> Result<Tap> {
             let mut s = wifi::nl::Nl80211::open()?;
             // 上次没删掉的。
             if let Ok(old) = wifi::ifindex(NAME) {
                 s.del_interface(old)?;
             }
-            s.new_monitor(idx, NAME)?;
+            s.new_monitor(idx, NAME, record)?;
             let idx = wifi::ifindex(NAME)?;
             // 从这里起，出错也要删掉网卡：交给 Drop。
             let mut tap = Tap { stop: Arc::new(AtomicBool::new(false)), thread: None, idx };
             ifconfig::up(NAME)?;
+            if !record {
+                return Ok(tap);
+            }
             let fd = socket(idx)?;
             let stop = tap.stop.clone();
             let began = Instant::now();
@@ -311,10 +314,10 @@ mod tap {
             Ok(tap)
         }
 
-        /// 停下，写进日志。
+        /// 停下，录了的写进日志。
         pub fn finish(mut self, me: &[u8; 6], ap: &[u8; 6]) {
             self.stop.store(true, Ordering::SeqCst);
-            let frames = self.thread.take().and_then(|t| t.join().ok()).unwrap_or_default();
+            let Some(frames) = self.thread.take().map(|t| t.join().unwrap_or_default()) else { return };
             report(&frames, me, ap).iter().for_each(|l| eprintln!("[wifi-tap] {l}"));
         }
     }

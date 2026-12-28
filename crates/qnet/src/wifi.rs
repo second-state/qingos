@@ -330,7 +330,7 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
     let mut round = 0;
     let (eapol, keys) = loop {
-        let e = match shake_once(&mut s, idx, &cfg.ssid, &bss, &pmk, own, FIRST_FRAME[round], deadline, Ask::default(), &mut Instant::now()) {
+        let e = match shake_once(&mut s, idx, &cfg.ssid, &bss, &pmk, own, FIRST_FRAME[round], deadline, Ask { radio: if round == 0 { Radio::Quiet } else { Radio::Recorded }, ..Ask::default() }, &mut Instant::now()) {
             Ok(done) => break done,
             Err(e) => e,
         };
@@ -424,12 +424,30 @@ pub(crate) struct Ask {
     pub classes: bool,
     /// 发重新关联的请求：说自己本来就在这个热点上。
     pub reassoc: bool,
+    /// 旁边开不开监听网卡。
+    pub radio: Radio,
 }
 
-/// 关联一遍，走四次握手，不装钥匙。开发者模式下录下这一遍的无线帧（[`crate::sniff`]）。`first` 是等第 1 帧多久。`associated` 写成关联上的时刻。
+/// 关联的时候，旁边那块监听网卡（[`crate::sniff`]）怎么开。只在开发者模式下开。
+///
+/// 12-28 真机上：热点上有别的设备时，1.0.36 加入 54 次全失败，1.0.37 加入 31 次全成功。
+/// 第 1 帧以前，两版的差别只有监听网卡。它有两个作用：内核不算空闲，驱动不给芯片断电；芯片什么帧都收。
+/// 分开比，才知道是哪一个。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) enum Radio {
+    /// 不开：没有开发者模式的人就是这样。
+    #[default]
+    Quiet,
+    /// 开着，不多收，不录：只让内核不算空闲。
+    Awake,
+    /// 开着，什么都收，录下来写进日志。
+    Recorded,
+}
+
+/// 关联一遍，走四次握手，不装钥匙。`first` 是等第 1 帧多久。`associated` 写成关联上的时刻。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant, ask: Ask, associated: &mut Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
-    let tap = crate::sniff::Tap::start(idx);
+    let tap = crate::sniff::Tap::start(idx, ask.radio);
     let r = shake(s, idx, ssid, bss, pmk, own, first, deadline, ask, associated);
     if let Some(t) = tap {
         t.finish(&own, &bss.bssid);
@@ -577,6 +595,7 @@ pub mod nl {
     const IFTYPE_STATION: u32 = 2;
     const IFTYPE_AP: u32 = 3;
     const IFTYPE_MONITOR: u32 = 6;
+    const ATTR_MNTR_FLAGS: u16 = 23;
     const STA_FLAG_AUTHENTICATED: u32 = 5;
     const STA_FLAG_ASSOCIATED: u32 = 7;
     const KEY_DEFAULT_TYPE_MULTICAST: u16 = 2;
@@ -1020,10 +1039,14 @@ pub mod nl {
             }
         }
 
-        /// 在 `idx` 同一块芯片上加一块监听网卡（crate::sniff）。
-        pub fn new_monitor(&mut self, idx: u32, name: &str) -> Result<()> {
+        /// 在 `idx` 同一块芯片上加一块监听网卡（crate::sniff）。`all` 是不是连控制帧、发给别人的帧也收。
+        pub fn new_monitor(&mut self, idx: u32, name: &str, all: bool) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_NEW_INTERFACE);
             m.u32(ATTR_IFINDEX, idx).attr(ATTR_IFNAME, format!("{name}\0").as_bytes()).u32(ATTR_IFTYPE, IFTYPE_MONITOR);
+            // 不写标志，内核默认都收。写一组空的，就一样也不多收。
+            if !all {
+                m.attr(ATTR_MNTR_FLAGS, &[]);
+            }
             self.request(m).context("cannot add the monitor interface")?;
             Ok(())
         }

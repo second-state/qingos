@@ -78,6 +78,7 @@ pub fn scan_all(ifname: &str, timeout: Duration) -> Result<Vec<nl::Bss>> {
         if found.is_empty() {
             return Err(e);
         }
+        eprintln!("[wifi] the scan did not finish in {} s, the list may miss some networks", timeout.as_secs());
         return Ok(found);
     }
     s.scan_results(idx)

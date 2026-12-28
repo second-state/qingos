@@ -1697,16 +1697,45 @@ fn wifi_kind(s: qnet::nl80211::Security) -> qscreen::WifiKind {
 /// 屏上「Wi‑Fi」页要做的事：扫，或者连一个。结果写回屏上。口令不打印。
 #[cfg(feature = "screen")]
 async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcore::config::NetCfg, store: &Store, console: Option<Arc<qconsole::Console>>) {
-    match req {
-        qscreen::WifiReq::Scan => match qnet::scan_wifi(qnet::SCAN_WAIT).await {
-            Ok(list) => h.update(|w| {
-                // 扫到一半人点了连接：这一遍停掉了，不全，不要。
-                if !w.scanning {
-                    return;
+    // 存着口令的：在这里读出来，下面和人刚输的一样连。
+    let req = match req {
+        qscreen::WifiReq::JoinSaved { ssid } => match wifi::load_known(net).into_iter().find(|w| w.ssid == ssid) {
+            Some(w) => qscreen::WifiReq::Join { ssid, psk: w.psk },
+            None => {
+                println!("[wifi] no saved password for \"{ssid}\" any more: asking for it on the screen");
+                let (en, saved) = (h.en(), wifi::saved_names(net));
+                // 没去连，原来那个网还连着：勾画回去。
+                let on = qnet::wifi_ssid().zip(qnet::current().map(|i| i.ip));
+                h.update(|w| {
+                    w.busy = None;
+                    w.saved = saved;
+                    w.current = on.as_ref().map(|(s, ip)| (s.clone(), ip.to_string()));
+                    w.note = if en { format!("The saved password for {ssid} can't be read. Join again and type it.") } else { format!("{ssid} 存着的密码读不出来了。再点一次「连接」，重新输。") };
+                    w.note_ok = false;
+                });
+                if let Some((_, ip)) = on {
+                    after_online(net, ip);
                 }
-                w.scanning = false;
-                w.nearby = list.into_iter().map(|n| qscreen::WifiNet { ssid: n.ssid, signal_dbm: n.signal_dbm, kind: wifi_kind(n.security) }).collect();
-            }),
+                return;
+            }
+        },
+        r => r,
+    };
+    match req {
+        qscreen::WifiReq::JoinSaved { .. } => {}
+        qscreen::WifiReq::Scan => match qnet::scan_wifi(qnet::SCAN_WAIT).await {
+            Ok(list) => {
+                let saved = wifi::saved_names(net);
+                h.update(|w| {
+                    // 扫到一半人点了连接：这一遍停掉了，不全，不要。
+                    if !w.scanning {
+                        return;
+                    }
+                    w.scanning = false;
+                    w.nearby = list.into_iter().map(|n| qscreen::WifiNet { ssid: n.ssid, signal_dbm: n.signal_dbm, kind: wifi_kind(n.security) }).collect();
+                    w.saved = saved;
+                })
+            }
             Err(e) => {
                 let en = h.en();
                 h.update(|w| {
@@ -1766,9 +1795,10 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                     println!("[net] online: {info}");
                     let ip = info.ip.to_string();
                     // 先问屏是哪种语言：update 里拿着屏的锁，不能再问。
-                    let en = h.en();
+                    let (en, names) = (h.en(), wifi::saved_names(net));
                     h.update(|w| {
                         w.busy = None;
+                        (w.saved, w.failed) = (names, None);
                         w.current = Some((ssid.clone(), ip));
                         w.note_ok = saved.is_ok();
                         w.note = match (saved, en) {
@@ -1796,6 +1826,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                     }
                     h.update(|w| {
                         w.busy = None;
+                        w.failed = Some(ssid.clone());
                         w.note = why;
                         w.note_ok = false;
                         // 人正要换网：登录的弹窗不出来，不盖住没连上的原因。

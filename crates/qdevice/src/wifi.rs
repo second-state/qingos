@@ -189,10 +189,10 @@ pub fn failed(ssid: &str, why: &str, en: bool) -> String {
         (format!("{ssid} dropped the connection. Try again."), format!("{ssid} 断开了连接，再试一次。"))
     } else if has("wait for the association") {
         (format!("{ssid} did not answer. Try again."), format!("{ssid} 没有回应，再试一次。"))
-    } else if has("timeout waiting for a handshake frame") {
-        // 热点没发来握手的帧，或者只发了一次：看不出口令对不对，不怪口令（12-27 dragon：口令没错，屏上却让查口令）。
+    } else if has("timeout waiting for a handshake frame") || has("MIC of handshake message 3") {
+        // 热点没发来握手的帧，或者只发了一次，或者它的第 3 帧对不上（它肯发，就是认了我们的口令）：看不出口令对不对，不怪口令（12-27 dragon：口令没错，屏上却让查口令）。
         (format!("{ssid} stopped answering while connecting. The password may be fine. Try again."), format!("{ssid} 连到一半没有回应。口令不一定错，再试一次。"))
-    } else if has("handshake") || has("MIC") {
+    } else if has("handshake") {
         (format!("Could not connect to {ssid}. Is the password right?"), format!("连不上 {ssid}。口令对吗？"))
     } else if has("group key") || has("pairwise key") {
         (format!("Could not set up encryption with {ssid}."), format!("和 {ssid} 配不成加密。"))
@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn failed_names_the_step_in_both_languages() {
         for (why, want, zh) in [
-            ("the MIC of handshake message 3 does not match: probably a wrong password", "Is the password right?", "口令对吗"),
+            ("the MIC of handshake message 3 does not match", "The password may be fine", "口令不一定错"),
             ("timeout waiting for a handshake frame", "The password may be fine", "口令不一定错"),
             ("the access point did not accept handshake message 2 (3 times): probably a wrong password", "Is the password right?", "口令对吗"),
             ("no handshake message 3 after 2 answers: probably a wrong password", "Is the password right?", "口令对吗"),

@@ -57,7 +57,8 @@ wait_for() {  # 等「$1」出现，最多 $2 秒
 fail=
 check() { local what=$1; shift; if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; fail=1; fi; }
 mon() { python3 image/monitor.py "$MON" "$1" >/dev/null; }
-key() { for k in "$@"; do mon "sendkey $k"; sleep 0.5; done; }
+# KEY_GAP：两个键隔几秒。没有硬件虚拟化的机器上 QEMU 慢，0.5 秒会丢键，设成 1.5。
+key() { for k in "$@"; do mon "sendkey $k"; sleep "${KEY_GAP:-0.5}"; done; }
 shot() { rm -f "$SHOTS/$1.ppm"; mon "screendump $PWD/$SHOTS/$1.ppm"; for _ in $(seq 20); do [ -s "$SHOTS/$1.ppm" ] && break; sleep 0.2; done; }
 # 日志里最后一个六位数，放到网页拿的地方。
 give_code() { clean | grep -o '\[bt\] code [0-9]\{6\}' | tail -1 | awk '{print $3}' > "$WEB/site/code"; [ -s "$WEB/site/code" ]; }
@@ -76,12 +77,12 @@ echo "== 设置 → 系统里开蓝牙"
 key z z z; key down up x; sleep 2          # 设置：进来时没有选中框
 key down x; sleep 2                        # 第一下选中「系统」
 shot 2-system
-# 系统页 720×480 上分四页，蓝牙在第四页第一行。第一页能按的：两个语言、重启、关机，第五个是「下一页」。
-# 翻页以后没有选中框：第一下 down 选「上一页」，第二下「下一页」。
+# 系统页 720×480 上一页两行，蓝牙在第四页第二行（第一行是控制台）。第一页能按的：两个语言、重启、关机，第五个是「往下翻」。
+# 翻页以后没有选中框。第二页有「app 自动更新」的开关：往下三格到「往下翻」。第三页没有能按的行：往下两格。
 key down down down down down x; sleep 1
+key down down down x; sleep 1
 key down down x; sleep 1
 key down down x; sleep 1
-key down x; sleep 1
 shot 3-system-on
 
 echo "== 集市的「网站」一栏"

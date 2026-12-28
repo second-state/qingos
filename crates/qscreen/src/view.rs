@@ -476,6 +476,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             Some((ssid, _)) => {
                 v.wifi.ask = Some(LoginAsk::Retry);
                 v.wifi.busy = Some(joining(&ssid));
+                v.wifi.scanning = false;
                 v.wifi.note.clear();
                 (v.wifi_req)(WifiReq::Rejoin);
             }
@@ -503,8 +504,9 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::WifiScan => {
-            if v.wifi.busy.is_none() {
-                v.wifi.busy = Some(tr("在扫附近的网络…").into());
+            if v.wifi.busy.is_none() && !v.wifi.scanning {
+                v.wifi.scanning = true;
+                v.wifi.note.clear();
                 (v.wifi_req)(WifiReq::Scan);
             }
         }
@@ -1408,6 +1410,22 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
         return Some(list[i].clone());
     }
     None
+}
+
+/// Wi‑Fi 页的列表换了：选中框原来在哪个网络的「连接」「改密码」上，还在那个网络上；它不在这一屏了就不选。
+/// 不然按 A 会连到排到那个位置的另一个网络。`old` 是上一帧的，`v.focus` 说的是上一帧里的第几个。
+pub(crate) fn keep_wifi_focus(v: &mut View, old_hits: &[qui::Hit], old: &[(u32, Act)], hits: &[qui::Hit], actions: &[(u32, Act)]) {
+    if v.tab != Tab::Settings || v.page != Page::Wifi || v.entry.is_some() || v.wifi.busy.is_some() {
+        return;
+    }
+    let was = focusable(old_hits, old);
+    let Some((_, on)) = v.focus.and_then(|i| was.get(i.min(was.len().checked_sub(1)?))) else { return };
+    let now = focusable(hits, actions);
+    v.focus = match on {
+        Act::WifiPick(ssid) => now.iter().position(|(_, a)| matches!(a, Act::WifiPick(s) if s == ssid)),
+        Act::WifiRetype(ssid) => now.iter().position(|(_, a)| matches!(a, Act::WifiRetype(s) if s == ssid)),
+        _ => return,
+    };
 }
 
 /// 选中框画在哪：选中的那个按钮的点中区。
@@ -4619,6 +4637,8 @@ fn join_wifi(v: &mut View, ssid: String, psk: String) {
 /// 页上写在连这个 Wi‑Fi。
 fn start_join(v: &mut View, ssid: &str) {
     v.wifi.busy = Some(joining(ssid));
+    // 正在扫的那一遍不要了：运行时停掉它（WifiReq::Join），结果也不收。
+    v.wifi.scanning = false;
     v.wifi.note.clear();
     // 网卡马上离开原来那个网：勾和「网页登录」这就摘掉，不然点了没有用。
     (v.wifi.current, v.wifi.login, v.wifi.unsure) = (None, false, false);
@@ -4632,6 +4652,8 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
     let mut rows = Vec::new();
     if let Some(busy) = &w.busy {
         rows.push(plain_row(busy));
+    } else if w.scanning {
+        rows.push(plain_row(tr("在扫附近的网络…")));
     } else if !w.note.is_empty() {
         rows.push(El::text(w.note.clone(), TextStyle::new(fs_body(), if w.note_ok { green() } else { red() }).lines(2)).pad(Edges::new(6.0, 20.0, 6.0, 20.0)));
     }
@@ -4661,7 +4683,7 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
         let line = match here {
             Some((_, ip)) => format!("{strength} · {ip}"),
             None => match n.kind {
-                WifiKind::Password if saved => pick(format!("{strength} · 存了密码"), format!("{strength} · password saved")),
+                WifiKind::Password if saved => pick(format!("{strength} · 存了密码"), format!("{strength} · saved")),
                 WifiKind::Password => format!("{strength} · {} dBm", n.signal_dbm),
                 WifiKind::Open => pick(format!("{strength} · 没有密码"), format!("{strength} · no password")),
                 WifiKind::Wpa3 => pick(format!("{strength} · 只认 WPA3，不能连接"), format!("{strength} · WPA3 only, cannot join")),
@@ -4671,6 +4693,7 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
         };
         let right = match here {
             Some(_) => vec![check_mark()],
+            // 扫着的时候也给：列着的是上次扫到的，等扫完才给，按钮要晚十几秒（12-28 dragon）。
             None if matches!(n.kind, WifiKind::Password | WifiKind::Open) && w.busy.is_none() => {
                 let mut buttons = vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连接"))];
                 if saved && w.failed.as_ref() == Some(&n.ssid) {
@@ -6868,6 +6891,14 @@ mod tests {
         ves.wifi.current = Some(("Home".into(), "192.168.1.20".into()));
         ves.wifi.nearby = vec![crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, kind: WifiKind::Password }, crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -80, kind: WifiKind::Password }];
         cases.push(("pixel-en-wifi", ves.clone()));
+        // 存着口令的没连上：一行两个按钮，也得放得下。说明占第一页的一行，它在第二页。
+        ves.wifi.nearby[1] = crate::WifiNet { ssid: "Phone hotspot".into(), signal_dbm: -40, kind: WifiKind::Password };
+        ves.wifi.saved = vec!["Home".into(), "Phone hotspot".into()];
+        ves.wifi.failed = Some("Phone hotspot".into());
+        ves.wifi.note = "Could not connect to Phone hotspot. Is the password right? Back on Home.".into();
+        ves.list_scroll = 2;
+        cases.push(("pixel-en-wifi-failed", ves.clone()));
+        ves.list_scroll = 0;
         // app 页：一页两行，行右边是「开」「卸载」，底下「往下翻」。四样都得在屏里（11-19 真机上底下的按钮被切掉了）。
         ves.page = Page::Apps;
         ves.wifi = Default::default();
@@ -8886,6 +8917,7 @@ col = [
             saved: vec!["Home".into(), "楼下的网".into()],
             failed: None,
             busy: None,
+            scanning: false,
             note: String::new(),
             note_ok: false,
             login: false,
@@ -8902,6 +8934,9 @@ col = [
         vf.wifi.note = "连不上 楼下的网。口令对吗？ 回到 Home 了。".into();
         vf.wifi.failed = Some("楼下的网".into());
         cases.push(("settings-wifi-failed", vf));
+        let mut vs = v.clone();
+        vs.wifi.scanning = true;
+        cases.push(("settings-wifi-scanning", vs));
         let mut e = Entry::wifi("Cafe-2F");
         e.fields[0].value = "abc12345".into();
         v.entry = Some(e);
@@ -9018,7 +9053,7 @@ col = [
         act(&mut v, Act::WifiScan, &bus, None);
         assert_eq!((v.tab, v.page), (Tab::Settings, Page::Wifi));
         assert_eq!(*got.lock().unwrap(), vec![WifiReq::Scan]);
-        v.wifi.busy = None;
+        v.wifi.scanning = false;
         // 点一个网络，口令太短：不连，说为什么。
         act(&mut v, Act::WifiPick("Home".into()), &bus, None);
         for c in "abc 123".chars() {
@@ -9081,6 +9116,59 @@ col = [
         v.entry = None;
         act(&mut v, Act::WifiPick("Hotel".into()), &Bus::new(), None);
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "Hotel".into(), psk: String::new() }));
+    }
+
+    /// 再扫的时候，上次扫到的网络照样有「连接」，点了就连，不等扫完。连着的时候没有。
+    #[test]
+    fn listed_wifi_can_be_joined_while_scanning() {
+        let _theme = theme_lock();
+        let mut v = View { tab: Tab::Settings, sys: Sys::None, lang: "zh".into(), ..Default::default() };
+        let net = |ssid: &str| crate::WifiNet { ssid: ssid.into(), signal_dbm: -50, kind: WifiKind::Open };
+        v.wifi.nearby = vec![net("Home"), net("Cafe")];
+        act(&mut v, Act::Page(Page::Wifi), &Bus::new(), None);
+        assert!(v.wifi.scanning && v.wifi.busy.is_none());
+        let picks = |v: &View| {
+            let built = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            let mut text = String::new();
+            all_text(&built.el, &mut text);
+            (built.actions.iter().filter(|(_, a)| matches!(a, Act::WifiPick(_))).count(), text)
+        };
+        let (n, text) = picks(&v);
+        assert_eq!(n, 2);
+        assert!(text.contains("在扫附近的网络"), "{text}");
+        act(&mut v, Act::WifiPick("Cafe".into()), &Bus::new(), None);
+        assert!(!v.wifi.scanning, "扫的那一遍不要了");
+        let (n, text) = picks(&v);
+        assert_eq!(n, 0);
+        assert!(text.contains("在连 Cafe") && !text.contains("在扫附近的网络"), "{text}");
+    }
+
+    /// 扫完列表换了次序，选中框跟着原来那个网络；它没了就不选。
+    #[test]
+    fn wifi_focus_follows_the_network() {
+        let _theme = theme_lock();
+        let mut v = View { tab: Tab::Settings, page: Page::Wifi, sys: Sys::None, lang: "zh".into(), ..Default::default() };
+        let net = |ssid: &str| crate::WifiNet { ssid: ssid.into(), signal_dbm: -50, kind: WifiKind::Open };
+        let mut q = qui::Qui::new(1280, 800, &fonts());
+        let mut draw = |v: &View| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            (q.render(&tree.el, None), tree.actions)
+        };
+        v.wifi.nearby = vec![net("Home"), net("Cafe")];
+        v.wifi.scanning = true;
+        let (h1, a1) = draw(&v);
+        v.focus = focusable(&h1, &a1).iter().position(|(_, a)| matches!(a, Act::WifiPick(s) if s == "Home"));
+        assert!(v.focus.is_some());
+        v.wifi.scanning = false;
+        v.wifi.nearby = vec![net("New"), net("Cafe"), net("Home")];
+        let (h2, a2) = draw(&v);
+        keep_wifi_focus(&mut v, &h1, &a1, &h2, &a2);
+        let (_, picked) = nav(&mut v, crate::input::KEY_A, &h2, &a2).expect("选着一个");
+        assert!(matches!(picked, Act::WifiPick(ref s) if s == "Home"), "{picked:?}");
+        v.wifi.nearby = vec![net("New"), net("Cafe")];
+        let (h3, a3) = draw(&v);
+        keep_wifi_focus(&mut v, &h2, &a2, &h3, &a3);
+        assert_eq!(v.focus, None);
     }
 
     /// 没有密码的 Wi‑Fi 点了就连，不出键盘；连不了的没有按钮，说为什么。

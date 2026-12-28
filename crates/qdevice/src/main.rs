@@ -844,6 +844,10 @@ async fn main() -> Result<()> {
                 Arc::new(move |req: qscreen::WifiReq| {
                     let (h, net, store, console, one) = (h.clone(), net.clone(), store.clone(), console.clone(), one.clone());
                     rt.spawn(async move {
+                        // 要连了：正在扫的那一遍停掉，不等它扫完（最多 25 秒）。
+                        if !matches!(req, qscreen::WifiReq::Scan) {
+                            qnet::stop_scan().await;
+                        }
                         let _one = one.lock().await;
                         wifi_request(req, &h, &net, &store, console).await;
                     });
@@ -1723,17 +1727,22 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
             Ok(list) => {
                 let saved = wifi::saved_names(net);
                 h.update(|w| {
+                    // 扫到一半人点了连接：这一遍停掉了，不全，不要。
+                    if !w.scanning {
+                        return;
+                    }
+                    w.scanning = false;
                     w.nearby = list.into_iter().map(|n| qscreen::WifiNet { ssid: n.ssid, signal_dbm: n.signal_dbm, kind: wifi_kind(n.security) }).collect();
                     w.saved = saved;
-                    w.busy = None;
-                    w.note.clear();
-                    w.note_ok = false;
                 })
             }
             Err(e) => {
                 let en = h.en();
                 h.update(|w| {
-                    w.busy = None;
+                    if !w.scanning {
+                        return;
+                    }
+                    w.scanning = false;
                     w.note = if en { format!("Could not scan: {e:#}") } else { format!("扫不了：{e:#}") };
                     w.note_ok = false;
                 })

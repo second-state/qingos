@@ -15,6 +15,7 @@
 //! 开发者模式下多挂一个开发盘（静态编的命令行程序），串口上 `/sh` 用它（docs/adr/0010）。
 
 mod daylog;
+mod sleeplog;
 
 use nix::mount::{mount, MsFlags};
 use nix::sys::reboot::{reboot, RebootMode};
@@ -72,6 +73,9 @@ fn main() {
     rotate_boot_log();
     // 按天的日志：一分钟写一次盘，留三十天（daylog.rs）。
     std::thread::spawn(daylog::keep);
+    if let Some(l) = sleeplog::read().as_ref().and_then(sleeplog::line) {
+        say(&l);
+    }
     std::thread::spawn(start_remoteprocs);
     // 启动分区先挂：没有状态盘时，数据盘（字体）可以放在启动分区上（install.sh 拷过去）。
     mount_esp();

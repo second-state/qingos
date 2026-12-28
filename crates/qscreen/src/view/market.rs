@@ -250,9 +250,10 @@ pub(crate) fn answer(v: &mut View, yes: bool) {
 }
 
 /// 「网站」那一栏开着、人开了蓝牙，才叫运行时开蓝牙、广播（ADR 0081）：和「附近」一样，在家上、没开游戏、盖子开着。
+/// 息了屏也关（ADR 0091）：六位数看不见了，就不让人连。点亮以后重新开，换一个六位数。
 /// 屏每一帧都叫这个，变了才发请求。关了以后六位数、连着的网页都清掉。
 pub(crate) fn sync_site(v: &mut View) {
-    let want = v.market.on && v.market.bt && v.market.bt_on && v.tab == Tab::Home && v.full.is_none() && !v.lid_closed && v.market_page == Some(MarketPage::Site);
+    let want = v.market.on && v.market.bt && v.market.bt_on && v.tab == Tab::Home && v.full.is_none() && !v.lid_closed && !v.screen_off && v.market_page == Some(MarketPage::Site);
     if want != v.market.site_open {
         v.market.site_open = want;
         if !want {
@@ -576,6 +577,8 @@ fn site(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         if let Some(e) = e {
             rows.push(El::text(pick("它要：", "It asks for:"), TextStyle::new(fs_small(), ink2())));
             rows.extend(perm_rows(e));
+            rows.push(El::Space(0.0, 8.0));
+            rows.push(trust_line(e));
         }
         rows.push(El::vfill());
         rows.push(El::row(vec![button_accent(b.id(Act::SiteAnswer(true)), tr("安装")), button(b.id(Act::SiteAnswer(false)), pick("不装", "Don't install"))]).gap(18.0).w(Len::Fit));
@@ -611,6 +614,15 @@ fn site(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     rows.push(line(state, color));
     rows.push(El::vfill());
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
+}
+
+/// 问装不装的页上都写这一句：集市不审核，信得过作者再装。
+fn trust_line(e: &Entry) -> El {
+    let t = match e.author.as_str() {
+        "" => pick("集市不审核 app。信得过做它的人再装。".to_string(), "The Market does not check apps. Install only if you trust who made it.".to_string()),
+        a => pick(format!("集市不审核 app。信得过 {a} 再装。"), format!("The Market does not check apps. Install only if you trust {a}.")),
+    };
+    El::text(t, TextStyle::new(fs_small(), ink2()).lines(2))
 }
 
 /// 权限那几行，没有就说不要。
@@ -757,10 +769,7 @@ fn access(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     }
     content.extend(perm_rows(e));
     content.push(El::Space(0.0, 18.0));
-    content.push(El::text(match e.author.as_str() {
-            "" => pick("集市不审核 app。信得过做它的人再装。".to_string(), "The Market does not check apps. Install only if you trust who made it.".to_string()),
-            a => pick(format!("集市不审核 app。信得过 {a} 再装。"), format!("The Market does not check apps. Install only if you trust {a}.")),
-        }, TextStyle::new(fs_small(), ink2()).lines(2)));
+    content.push(trust_line(e));
     content.push(El::vfill());
     let install = b.id(Act::MarketGet(name.to_string()));
     if stacked(v, landscape) {

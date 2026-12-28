@@ -1474,7 +1474,7 @@ impl Face {
                 v.bright = n.clamp(view::BRIGHT_STEP, 100);
             }
             v.last_full = st.setting(view::SETTING_LAST_FULL).ok().flatten().filter(|s| !s.is_empty());
-            v.market.bt_on = st.setting(qcore::config::SETTING_BLUETOOTH).ok().flatten().as_deref() == Some("on");
+            v.market.bt_on = st.switch(qcore::config::SETTING_BLUETOOTH, false);
         }
         v.info = r.info;
         v.lang = r.lang;

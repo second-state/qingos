@@ -73,15 +73,16 @@ QEMU 里只验到 mgmt 以上（`image/bt-test.sh`）。上板照下面验，一
 
 1. 串口看开机日志：`dmesg | grep -i blue` 有 `hci0`，有 `RTL: fw version`，没有 `firmware load failed`。
 2. 开发盘的 shell 里看 `ls /sys/class/bluetooth`：有 `hci0`。
-3. 设置 → 系统里开蓝牙，进集市的「网站」一栏。日志有 `[bt] 控制器 hci0：地址 …`。记下地址。
+3. 设置 → 系统里开蓝牙，进集市的「网站」一栏。日志有 `[bt] controller hci0: address …`。记下地址。
    地址是 `00:00:00:00:00:00` 或两台一样时，要从 Wi‑Fi 的 MAC 推一个（ADR 0081「后果」）。
-4. 日志有 `[bt] 蓝牙进程在听了`。没有的话看 `[bt]` 开头的错：普通用户能不能听 ATT 的固定信道。
+4. 日志有 `[bt] the bluetooth process is listening`。没有的话看 `[bt]` 开头的错：普通用户能不能听 ATT 的固定信道。
 5. 电脑上的 Chrome 打开 `chrome://bluetooth-internals`，扫描。看得到 `QingOS`，地址每次开那一页都不一样。
 6. 安卓手机的 Chrome 也扫一次。nRF Connect 一类的 app 能连上，能看到 `docs/BLUETOOTH.md` 写的服务和两个特征。
-7. 离开那一页：日志有 `[bt] 「网站」那一栏关了`，手机扫不到 `QingOS`。
+7. 离开那一页：日志有 `[bt] the Web tab is closed`，手机扫不到 `QingOS`。
 8. 用网站的蓝牙页（另一个会话在写）装一个 300 KB 左右的包。记下用了多久、MTU 是多少（`h` 里的数加 3）。
 9. 装的同时放一首在线的歌或者测一次网速：Wi‑Fi 和蓝牙同一颗芯片，看两边掉不掉线、慢多少。
-10. 蓝牙开着、那一页没开时，看耗电和芯片是不是断电（`[bt]` 日志里控制器关了，`hciconfig` 不在镜像里，看 `/sys/class/bluetooth/hci0`）。
+10. 停在那一页，五分钟不碰：息屏了，日志有 `[bt] the Web tab is closed`。按一下点亮，六位数换了一个。网页在传时不息屏。
+11. 蓝牙开着、那一页没开时，看耗电和芯片是不是断电（`[bt]` 日志里控制器关了，`hciconfig` 不在镜像里，看 `/sys/class/bluetooth/hci0`）。
 
 ## 还没做的
 

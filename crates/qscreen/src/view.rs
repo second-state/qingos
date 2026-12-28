@@ -2956,6 +2956,8 @@ pub(crate) const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_
 pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
     let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
+    // 正在连 Wi‑Fi：人在等结果，可能正照着屏上的话去动手机。
+    let talking = talking || v.wifi.busy.is_some();
     let calm = !needs_you && !talking && v.sys == Sys::None;
     let idle = v.touched.elapsed();
     v.quiet_now = quiet_now;
@@ -3072,11 +3074,11 @@ pub(crate) const IDLE_HOME: std::time::Duration = std::time::Duration::from_secs
 const IDLE_HOME_TYPING: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// 没人碰屏就回家（dragon 2026-10-30 定）：家是平时的样子，设置、页、卡流都是临时去的。
-/// 系统画面、守门人在问、要人的卡都不收。app 拦不住（和系统栏的回家一样，ADR 0009）。
+/// 系统画面、守门人在问、要人的卡、正在连 Wi‑Fi 都不收。app 拦不住（和系统栏的回家一样，ADR 0009）。
 pub(crate) fn idle_home(v: &mut View, bus: &Bus) {
     // 通用家（没有版面）时卡来了会切到卡流，那是系统切的，不算人走开。
     let away = v.tab == Tab::Settings || v.fore.is_some() || (v.tab == Tab::Stream && layout_has_content(v));
-    let wants_you = v.sys != Sys::None || !v.ask.is_empty() || v.ask_card.is_some() || v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
+    let wants_you = v.sys != Sys::None || v.wifi.busy.is_some() || !v.ask.is_empty() || v.ask_card.is_some() || v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
     // 产品不要这一条（读书的设备，人一屏要看几分钟）：`[screen] idle_home_secs = 0`。
     // 版面写了的照版面（产品定，`[screen.layout] idle_home_secs`，0 是不回）。
     let idle = match v.layout.as_ref().and_then(|l| l.idle_home_secs) {
@@ -10583,6 +10585,19 @@ col = [
         idle_home(&mut v, &bus);
         assert_eq!(v.tab, Tab::Settings);
         v.sys = Sys::None;
+        // 正在连 Wi‑Fi：不回。连完了从那时起数，人看得到结果（12-29：iPhone 不放行要等一分钟，原来刚要报屏就回家了）。
+        v.page = Page::Wifi;
+        let h = crate::WifiHandle { view: Arc::new(std::sync::Mutex::new(v)) };
+        h.update(|w| w.busy = Some("在连".into()));
+        idle_home(&mut h.view.lock().unwrap(), &bus);
+        assert_eq!(h.view.lock().unwrap().tab, Tab::Settings, "正在连不回家");
+        h.update(|w| w.busy = None);
+        idle_home(&mut h.view.lock().unwrap(), &bus);
+        assert_eq!(h.view.lock().unwrap().tab, Tab::Settings, "刚报了结果不回家");
+        v = std::mem::replace(&mut *h.view.lock().unwrap(), full_home());
+        v.touched = ago(181);
+        idle_home(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Home, "没人碰，过一会儿照样回");
         // app 的页上有正在做的任务表：不回。做完了才回。
         v.tab = Tab::Home;
         v.fore = Some(("family".into(), "today".into()));

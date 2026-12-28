@@ -882,8 +882,14 @@ pub struct WifiHandle {
 }
 
 impl WifiHandle {
+    /// 改 Wi‑Fi 页上的字。连完了（`busy` 没了）从现在起重新数没人碰屏多久：连要一分钟的话，不能刚报结果屏就回家。
     pub fn update(&self, f: impl FnOnce(&mut WifiView)) {
-        f(&mut self.view.lock().unwrap().wifi);
+        let mut v = self.view.lock().unwrap();
+        let busy = v.wifi.busy.is_some();
+        f(&mut v.wifi);
+        if busy && v.wifi.busy.is_none() {
+            v.touched = Instant::now();
+        }
     }
 
     /// 联上网了：摘掉「没有网络」，控制台换成新地址。

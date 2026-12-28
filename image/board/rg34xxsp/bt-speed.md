@@ -66,7 +66,7 @@ tar -cf bt-ota.tar ota
 ls -lh bt-ota.tar
 ```
 
-把 `bt-ota.tar` 传到 MacBook Pro 的「下载」里。用 iCloud 云盘、隔空投送、`scp` 都行。不要传到公开的地方。
+把 `bt-ota.tar` 传到 MacBook Pro 的「下载」里。用 iCloud 云盘或 `scp`。两台不在一起，隔空投送用不了。不要传到公开的地方。
 包是签过名的，路上被改了掌机不装。
 
 ## 2. 装到掌机上（从这里起都在 MacBook Pro 上）

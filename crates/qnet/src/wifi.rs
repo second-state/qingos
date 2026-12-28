@@ -260,6 +260,11 @@ pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
 /// 以前一直等到整个过程的时限，口令输错要 80 多秒才说（12-16 dragon 在 Long Mini 上碰到）。
 const HANDSHAKE: Duration = Duration::from_secs(8);
 
+/// 关联上以后等第 1 帧多久，等不到就断开、马上重新关联（不再扫描）。最后一遍等满 [`HANDSHAKE`]，留给慢的热点。
+/// iPhone 的热点第 1 帧只发一次，关联后马上发，不重发，也不理 EAPOL-Start（iwd 的开发者查的）。没等到就不会再有，
+/// 干等 8 秒没用（12-28 dragon 的掌机抓包：六遍都是关联成功，然后什么都没有）。别的热点一秒重发一次，两秒里至少有两次。
+const FIRST_FRAME: [Duration; 4] = [Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(2), HANDSHAKE];
+
 /// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。没有密码的连上就放行了。整个过程最多等 `timeout`。
 fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     let open = cfg.psk.is_empty();
@@ -308,25 +313,35 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     }
 
     // 2. 连接：内核管认证和关联；钥匙由我们握手之后装，所以 802.1X 的门先关着。
-    let eapol = wpa::Eapol::open(idx)?;
-    s.connect(idx, &cfg.ssid, &bss.bssid, bss.freq)?;
-    s.wait_connected(idx, deadline)?;
-    eprintln!("[wifi] associated, starting the handshake");
-
-    // 3. 四次握手。
+    // 3. 四次握手。没等到第 1 帧就重新关联。
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
-    let keys = match wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline.min(Instant::now() + HANDSHAKE)) {
-        Ok(k) => k,
-        Err(e) => {
-            // 查为什么没连上要靠这两行：收发了多少（断开以后就没有了），热点在握手中间断开过的话是什么原因码。
-            if let Some(c) = s.station_counts(idx) {
-                eprintln!("[wifi] handshake failed, link counters: {c}");
-            }
-            if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_millis(50)) {
-                eprintln!("[wifi] disconnected during the handshake: reason {reason}{}", if by_ap { ", by the access point" } else { "" });
-            }
+    let mut round = 0;
+    let (eapol, keys) = loop {
+        // 每遍开新的 socket：上一遍迟到的第 1 帧不能算到这一遍。
+        let eapol = wpa::Eapol::open(idx)?;
+        s.connect(idx, &cfg.ssid, &bss.bssid, bss.freq)?;
+        s.wait_connected(idx, deadline)?;
+        eprintln!("[wifi] associated, starting the handshake");
+        let now = Instant::now();
+        let e = match wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline.min(now + FIRST_FRAME[round]), deadline.min(now + HANDSHAKE)) {
+            Ok(k) => break (eapol, k),
+            Err(e) => e,
+        };
+        // 查为什么没连上要靠这两行：收发了多少（断开以后就没有了），热点在握手中间断开过的话是什么原因码。
+        if let Some(c) = s.station_counts(idx) {
+            eprintln!("[wifi] handshake failed, link counters: {c}");
+        }
+        if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_millis(50)) {
+            eprintln!("[wifi] disconnected during the handshake: reason {reason}{}", if by_ap { ", by the access point" } else { "" });
+        }
+        round += 1;
+        if !wpa::no_first_frame(&format!("{e:#}")) || round == FIRST_FRAME.len() || Instant::now() + FIRST_FRAME[0] >= deadline {
             return Err(e);
         }
+        eprintln!("[wifi] the access point did not send handshake message 1, associating again (try {} of {})", round + 1, FIRST_FRAME.len());
+        disconnect(ifname)?;
+        // 把自己断开的那个事件收掉：不然下一遍等关联时把它当成热点断开。
+        let _ = s.next_disconnect(idx, Duration::from_millis(300));
     };
 
     // 4. 装钥匙，放行。
@@ -1277,10 +1292,11 @@ pub mod wpa {
     }
 
     /// 四次握手。热点发 1，我们答 2，热点发 3（带组播钥匙），我们答 4。
-    pub fn handshake(sock: &impl Wire, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], deadline: Instant) -> Result<Keys> {
+    /// `first` 是第 1 帧最晚什么时候到，`deadline` 是整个握手的时限。
+    pub fn handshake(sock: &impl Wire, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], first: Instant, deadline: Instant) -> Result<Keys> {
         // 第 1 帧：带热点的随机数。
         let m1 = loop {
-            let f = sock.recv(deadline)?;
+            let f = sock.recv(first).map_err(|e| if Instant::now() >= first { anyhow!("{NO_FIRST_FRAME}") } else { e })?;
             match parse(&f) {
                 Some(k) if is_msg1(&k) => break k,
                 Some(k) => eprintln!("[wifi] key frame ignored while waiting for handshake message 1: key info {:#06x}", k.key_info),
@@ -1300,9 +1316,17 @@ pub mod wpa {
     /// 同时要过了这么久：有的热点重发得很快，几帧之内还来不及收到我们的第 2 帧，不能就算口令不对。
     const ANSWERS_IN: Duration = Duration::from_millis(1500);
 
-    /// 握手的这个错值不值得断开再试一次：都可能只是丢了帧。
+    /// 一直没等到第 1 帧。前半句和等别的帧超时一样：屏上的提示认它。
+    const NO_FIRST_FRAME: &str = "timeout waiting for a handshake frame: the access point did not send message 1";
+
+    /// 是不是没等到第 1 帧。
+    pub fn no_first_frame(why: &str) -> bool {
+        why.contains(NO_FIRST_FRAME)
+    }
+
+    /// 握手的这个错值不值得从扫描起再来一次：都可能只是丢了帧。没等到第 1 帧的已经重新关联过几遍，不再来。
     pub fn worth_retry(why: &str) -> bool {
-        ["timeout waiting for a handshake frame", "handshake message 2", "handshake message 3 after", "MIC of handshake message 3"].iter().any(|k| why.contains(k))
+        !no_first_frame(why) && ["timeout waiting for a handshake frame", "handshake message 2", "handshake message 3 after", "MIC of handshake message 3"].iter().any(|k| why.contains(k))
     }
 
     /// 已经收到第 1 帧，接着握手：连着网时热点重新握手也走这里。
@@ -1680,7 +1704,7 @@ mod tests {
     }
 
     fn shake(ap: &FakeAp) -> Result<wpa::Keys> {
-        wpa::handshake(ap, &wpa::pmk("right-password", b"phone"), STA, AP, Instant::now() + Duration::from_millis(100))
+        wpa::handshake(ap, &wpa::pmk("right-password", b"phone"), STA, AP, Instant::now() + Duration::from_millis(100), Instant::now() + Duration::from_millis(100))
     }
 
     /// 热点换了随机数重发第 1 帧，第 3 帧却是答第一次的：照样连上。
@@ -1696,6 +1720,16 @@ mod tests {
     fn a_burst_of_message_1_is_not_a_wrong_password() {
         let ap = FakeAp::new("right-password", vec![[1; 32]; 5], Some(4));
         assert!(shake(&ap).is_ok());
+    }
+
+    /// 热点一帧也没发：认得出来，由重新关联来补，不从扫描再来。
+    #[test]
+    fn a_silent_access_point_is_told_apart() {
+        let e = shake(&FakeAp::new("right-password", vec![], None)).err().unwrap().to_string();
+        assert!(wpa::no_first_frame(&e), "{e}");
+        assert!(e.contains("timeout waiting for a handshake frame"), "屏上的提示认这句");
+        assert!(!wpa::worth_retry(&e));
+        assert!(wpa::worth_retry("timeout waiting for a handshake frame"));
     }
 
     /// 口令真错：说得出来，而且会再试一次。

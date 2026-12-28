@@ -251,6 +251,7 @@ mod tests {
         for (why, want, zh) in [
             ("the MIC of handshake message 3 does not match", "The password may be fine", "口令不一定错"),
             ("timeout waiting for a handshake frame", "The password may be fine", "口令不一定错"),
+            ("timeout waiting for a handshake frame: the access point did not send message 1", "The password may be fine", "口令不一定错"),
             ("the access point did not accept handshake message 2 (3 times): probably a wrong password", "Is the password right?", "口令对吗"),
             ("no handshake message 3 after 2 answers: probably a wrong password", "Is the password right?", "口令对吗"),
             ("cannot find the access point \"Cafe\"", "nearby", "扫不到"),

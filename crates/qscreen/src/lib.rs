@@ -662,8 +662,10 @@ pub struct WifiView {
     /// 连着的名字和地址。
     pub current: Option<(String, String)>,
     pub nearby: Vec<WifiNet>,
-    /// 正在扫、正在连：给人看的一句话。
+    /// 正在连：给人看的一句话。这时候不能再点别的网络。
     pub busy: Option<String>,
+    /// 正在扫。上次扫到的还列着，照样能点「连接」。
+    pub scanning: bool,
     /// 上一次做完的结果，或者为什么没成。
     pub note: String,
     /// `note` 说的是成了（连上了）：画成绿的，不是红的。
@@ -2337,6 +2339,12 @@ impl Face {
                                 }
                             }
                             base = (!boxes.is_empty()).then(|| q.canvas.pix.clone());
+                            // 扫完了列表换了次序：选中框跟着原来那个网络走，不停在原来的第几个上。
+                            let was = v.focus;
+                            {
+                                let h = hits.lock().unwrap();
+                                view::keep_wifi_focus(&mut v, &h.hits, &h.actions, &hs, &tree.actions);
+                            }
                             if let Some(area) = view::focused_area(&v, &hs, &tree.actions) {
                                 let scale = q.scale();
                                 view::focus_ring(&mut q.canvas, area, scale);
@@ -2347,6 +2355,11 @@ impl Face {
                                 eprintln!("[screen] one frame took {ms} ms ({})", view::frame_name(&v));
                             }
                             {
+                                // 选中框和按钮一起换：先锁 view 再锁 hits，和按键那头一样，按键看不到只换了一半的。
+                                let mut g = view.lock().unwrap();
+                                if g.focus == was {
+                                    g.focus = v.focus;
+                                }
                                 let mut h = hits.lock().unwrap();
                                 h.hits = hs;
                                 h.actions = tree.actions;

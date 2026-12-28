@@ -64,6 +64,12 @@ pub fn load_known(net: &NetCfg) -> Vec<qnet::WifiCfg> {
     net.known_wifi().into_iter().map(|(ssid, psk)| qnet::WifiCfg { ssid, psk }).collect()
 }
 
+/// 存着口令的网络的名字，给屏看。口令不给屏。
+#[cfg(feature = "screen")]
+pub fn saved_names(net: &NetCfg) -> Vec<String> {
+    load_known(net).into_iter().map(|w| w.ssid).collect()
+}
+
 fn save_known(net: &NetCfg, known: &[qnet::WifiCfg]) -> anyhow::Result<()> {
     let pairs: Vec<(&str, &str)> = known.iter().map(|w| (w.ssid.as_str(), w.psk.as_str())).collect();
     qcore::seal::write(&net.seal_keys(), qcore::config::SEAL_WIFI_KNOWN, &net.known_file(), &serde_json::to_vec(&pairs)?)?;

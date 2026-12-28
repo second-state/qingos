@@ -5,32 +5,53 @@
 //! 每次走完四次握手就断开，不装钥匙，不要地址。做完连回原来的网，结果写在日志里。
 
 use crate::{ifconfig, wifi, WifiCfg};
-use anyhow::{anyhow, Result};
+use anyhow::{Context, Result};
 use std::time::{Duration, Instant};
 
 /// 一种做法。
+///
+/// 12-28 真机上（1.0.36，热点上连着 iPad）比过八种，各 5 次，40 次都没等到第 1 帧，删掉了：
+/// 不扫描马上重连、等 5 秒再连、重置网卡、换 MAC、不带 802.11n、发 EAPOL‑Start、RSN 能力位照热点写。
+/// 现在比的是加入请求：iPad 的能加入，和我们的差在下面几处。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Way {
-    /// 照 1.0.34：扫描，再关联。
-    Scan,
-    /// 断开以后马上重新关联，不扫描。
-    Quick,
-    /// 断开以后等 5 秒再关联，不扫描。
-    Wait,
-    /// 先把网卡放下、拉起，再扫描、关联。
-    Reset,
-    /// 同上，再换一个随机的 MAC：看热点是不是记住了这台。
-    NewMac,
-    /// 关联请求里不带 802.11n。
-    NoHt,
-    /// 关联上以后主动请热点开始（EAPOL-Start）。
-    Start,
-    /// RSN 能力位照热点信标里的写（16 个重放计数器）。这种握手走不完：
-    /// 没成的原因不是「没发第 1 帧」，就是这种有用。
-    RsnCaps,
+    /// 照平常的：扫描，再关联。
+    Plain,
+    /// 能力位加上频谱管理和无线测量。内核跟着带上发射功率（元素 33）和支持的信道（36）。
+    Caps,
+    /// 带上支持的操作类别（元素 59）。
+    Classes,
+    /// 监听间隔写 20，我们平常写 5。
+    Listen,
+    /// 速率里标出哪些是基本速率。
+    Basic,
+    /// 上面四样都加。
+    All,
+    /// 发重新关联的请求，不发关联的。
+    Reassoc,
 }
 
-pub const WAYS: [Way; 8] = [Way::Scan, Way::Quick, Way::Wait, Way::Reset, Way::NewMac, Way::NoHt, Way::Start, Way::RsnCaps];
+pub const WAYS: [Way; 7] = [Way::Plain, Way::Caps, Way::Classes, Way::Listen, Way::Basic, Way::All, Way::Reassoc];
+
+/// 内核的开关，在补丁 `image/board/rg34xxsp/linux-patches/0165` 里。别的板子没有。
+const KERNEL_BITS: &str = "/sys/module/mac80211/parameters/assoc_extra";
+
+impl Way {
+    /// 内核的开关要开哪几位。
+    fn kernel_bits(self) -> u32 {
+        match self {
+            Way::Caps => 1 | 2,
+            Way::Listen => 4,
+            Way::Basic => 8,
+            Way::All => 15,
+            Way::Plain | Way::Classes | Way::Reassoc => 0,
+        }
+    }
+
+    fn ask(self) -> wifi::Ask {
+        wifi::Ask { classes: matches!(self, Way::Classes | Way::All), reassoc: self == Way::Reassoc }
+    }
+}
 
 /// 一次的结果：第 1 帧到握手完花了多少毫秒，或者为什么没成。
 type Outcome = std::result::Result<u128, String>;
@@ -57,18 +78,9 @@ pub fn summary(results: &[(Way, Outcome)]) -> Vec<String> {
         .collect()
 }
 
-/// 随机的 MAC：本地管理、单播。
-fn random_mac() -> Result<[u8; 6]> {
-    let mut m = [0u8; 6];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut m).map_err(|_| anyhow!("cannot get random numbers"))?;
-    m[0] = (m[0] & 0xfc) | 0x02;
-    Ok(m)
-}
-
 /// 做 `rounds` 轮，每轮每种做法一次。这时不能有别人动网卡（调的人拿着 [`crate::BUSY`]）。
-/// 不管成不成，最后把 MAC 换回来，网卡留在断开的样子。
+/// 不管成不成，最后把内核的开关关上，网卡留在断开的样子。
 pub(crate) fn run(ifname: &str, cfg: &WifiCfg, rounds: u32) -> Result<Vec<(Way, Outcome)>> {
-    let own = ifconfig::hwaddr(ifname)?;
     let pmk = wifi::wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
     wifi::new_link();
     let mut results = Vec::new();
@@ -77,10 +89,8 @@ pub(crate) fn run(ifname: &str, cfg: &WifiCfg, rounds: u32) -> Result<Vec<(Way, 
             let started = Instant::now();
             let out = one(ifname, cfg, &pmk, way);
             let _ = wifi::disconnect(ifname);
-            if way == Way::NewMac {
-                let back = ifconfig::down(ifname).and_then(|_| ifconfig::set_hwaddr(ifname, own));
-                ifconfig::up(ifname)?;
-                back?;
+            if way.kernel_bits() != 0 {
+                let _ = std::fs::write(KERNEL_BITS, "0");
             }
             let out = out.map_err(|e| format!("{e:#}"));
             match &out {
@@ -94,33 +104,16 @@ pub(crate) fn run(ifname: &str, cfg: &WifiCfg, rounds: u32) -> Result<Vec<(Way, 
 }
 
 fn one(ifname: &str, cfg: &WifiCfg, pmk: &[u8; 32], way: Way) -> Result<u128> {
-    if matches!(way, Way::Reset | Way::NewMac) {
-        ifconfig::down(ifname)?;
-        // 换不了 MAC 也要拉起来：不然后面的都做不了。
-        let changed = if way == Way::NewMac { random_mac().and_then(|m| ifconfig::set_hwaddr(ifname, m)) } else { Ok(()) };
-        ifconfig::up(ifname)?;
-        changed?;
+    if way.kernel_bits() != 0 {
+        std::fs::write(KERNEL_BITS, way.kernel_bits().to_string()).context("this kernel has no assoc_extra switch")?;
     }
     let deadline = Instant::now() + Duration::from_secs(25);
     let idx = wifi::ifindex(ifname)?;
     let mut s = wifi::nl::Nl80211::open()?;
-    if way == Way::Wait {
-        std::thread::sleep(Duration::from_secs(5));
-    }
-    let recent = if matches!(way, Way::Quick | Way::Wait) {
-        s.scan_results(idx)?.into_iter().find(|b| b.ssid == cfg.ssid && b.security == crate::nl80211::Security::Psk)
-    } else {
-        None
-    };
-    // 内核里留着的结果过期了（30 秒）就照样扫。
-    let bss = match recent {
-        Some(b) => b,
-        None => wifi::find_ap(&mut s, idx, &cfg.ssid, false, deadline)?,
-    };
+    let bss = wifi::find_ap(&mut s, idx, &cfg.ssid, false, deadline)?;
     let own = ifconfig::hwaddr(ifname)?;
-    let ask = wifi::Ask { no_ht: way == Way::NoHt, start: way == Way::Start, rsn_caps: if way == Way::RsnCaps { 0x000c } else { 0 } };
     let mut associated = Instant::now();
-    wifi::shake_once(&mut s, idx, &cfg.ssid, &bss, pmk, own, Duration::from_secs(3), deadline, ask, &mut associated)?;
+    wifi::shake_once(&mut s, idx, &cfg.ssid, &bss, pmk, own, Duration::from_secs(3), deadline, way.ask(), &mut associated)?;
     Ok(associated.elapsed().as_millis())
 }
 
@@ -130,14 +123,15 @@ mod tests {
 
     #[test]
     fn summary_counts_each_way() {
-        let r = vec![(Way::Scan, Ok(30)), (Way::Quick, Err("no message 1".to_string())), (Way::Scan, Err("busy".into())), (Way::Quick, Err("no message 1".into()))];
-        assert_eq!(summary(&r), ["Scan: 1 of 2 joined; failed: 1 x busy", "Quick: 0 of 2 joined; failed: 2 x no message 1"]);
+        let r = vec![(Way::Plain, Ok(30)), (Way::Caps, Err("no message 1".to_string())), (Way::Plain, Err("busy".into())), (Way::Caps, Err("no message 1".into()))];
+        assert_eq!(summary(&r), ["Plain: 1 of 2 joined; failed: 1 x busy", "Caps: 0 of 2 joined; failed: 2 x no message 1"]);
     }
 
     #[test]
-    fn random_mac_is_local_and_unicast() {
-        for _ in 0..50 {
-            assert_eq!(random_mac().unwrap()[0] & 0x03, 0x02);
-        }
+    fn all_is_every_change_to_the_request() {
+        let each = [Way::Caps, Way::Listen, Way::Basic].iter().fold(0, |a, w| a | w.kernel_bits());
+        assert_eq!(Way::All.kernel_bits(), each);
+        assert!(Way::All.ask().classes);
+        assert_eq!(Way::Plain.kernel_bits(), 0);
     }
 }

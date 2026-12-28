@@ -1,0 +1,85 @@
+mac80211: add test bits for the association request
+
+For a test only. The default is 0, and then the request does not change.
+
+An iPhone hotspot that already serves an iPad accepts the association of an
+RTL8821CS, but never sends message 1 of the 4-way handshake. The request of
+the iPad, which works, is different in the capability bits, the elements 33 and
+36, the listen interval and the basic rate marks. The bits of this parameter
+make the request look like that, one part at a time, so that a device can find
+out which part matters (crates/qnet/src/trial.rs).
+
+Remove this patch when the cause is known.
+
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -89,6 +89,16 @@
+ 		 "Maximum time(ms) to wait for probe response"
+ 		 " before disconnecting (reason 4).");
+ 
++#define ASSOC_EXTRA_SPECTRUM	BIT(0)
++#define ASSOC_EXTRA_RADIO	BIT(1)
++#define ASSOC_EXTRA_LISTEN	BIT(2)
++#define ASSOC_EXTRA_BASIC_RATES	BIT(3)
++
++static uint assoc_extra;
++module_param(assoc_extra, uint, 0644);
++MODULE_PARM_DESC(assoc_extra,
++		 "Association request test bits: 1 spectrum management, 2 radio measurement, 4 listen interval 20, 8 mark basic rates.");
++
+ /*
+  * How many Beacon frames need to have been used in average signal strength
+  * before starting to indicate signal change events.
+@@ -1971,7 +1981,11 @@
+ 				      struct ieee80211_supported_band *sband,
+ 				      struct ieee80211_mgd_assoc_data *assoc_data)
+ {
+-	u32 rates;
++	u32 rates, basic = 0;
++
++	/* 1, 2, 5.5 and 11 Mbps, or 6, 12 and 24 Mbps */
++	if (assoc_extra & ASSOC_EXTRA_BASIC_RATES)
++		basic = sband->band == NL80211_BAND_2GHZ ? 0xf : 0x15;
+ 
+ 	if (assoc_data->supp_rates_len &&
+ 	    !ieee80211_hw_check(&local->hw, STRICT)) {
+@@ -1994,9 +2008,9 @@
+ 		rates = ~0;
+ 	}
+ 
+-	ieee80211_put_srates_elem(skb, sband, 0, ~rates,
++	ieee80211_put_srates_elem(skb, sband, basic, ~rates,
+ 				  WLAN_EID_SUPP_RATES);
+-	ieee80211_put_srates_elem(skb, sband, 0, ~rates,
++	ieee80211_put_srates_elem(skb, sband, basic, ~rates,
+ 				  WLAN_EID_EXT_SUPP_RATES);
+ }
+ 
+@@ -2212,6 +2226,8 @@
+ 	if ((cbss->capability & WLAN_CAPABILITY_SPECTRUM_MGMT) &&
+ 	    ieee80211_hw_check(&local->hw, SPECTRUM_MGMT))
+ 		*capab |= WLAN_CAPABILITY_SPECTRUM_MGMT;
++	if (assoc_extra & ASSOC_EXTRA_SPECTRUM)
++		*capab |= WLAN_CAPABILITY_SPECTRUM_MGMT;
+ 
+ 	if (sband->band != NL80211_BAND_S1GHZ)
+ 		ieee80211_assoc_add_rates(local, skb, width, sband, assoc_data);
+@@ -2664,7 +2680,8 @@
+ 
+ 	skb_reserve(skb, local->hw.extra_tx_headroom);
+ 
+-	if (ifmgd->flags & IEEE80211_STA_ENABLE_RRM)
++	if (ifmgd->flags & IEEE80211_STA_ENABLE_RRM ||
++	    assoc_extra & ASSOC_EXTRA_RADIO)
+ 		capab |= WLAN_CAPABILITY_RADIO_MEASURE;
+ 
+ 	/* Set MBSSID support for HE AP if needed */
+@@ -2681,6 +2698,8 @@
+ 	listen_int = cpu_to_le16(assoc_data->s1g ?
+ 			ieee80211_encode_usf(local->hw.conf.listen_interval) :
+ 			local->hw.conf.listen_interval);
++	if (assoc_extra & ASSOC_EXTRA_LISTEN)
++		listen_int = cpu_to_le16(20);
+ 	if (!is_zero_ether_addr(assoc_data->prev_ap_addr)) {
+ 		skb_put(skb, 10);
+ 		mgmt->frame_control = cpu_to_le16(IEEE80211_FTYPE_MGMT |

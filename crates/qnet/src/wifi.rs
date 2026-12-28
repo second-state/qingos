@@ -29,7 +29,7 @@ pub fn first_wireless() -> Option<String> {
         .ok()?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| std::path::Path::new(&format!("/sys/class/net/{n}/wireless")).exists())
+        .filter(|n| n != crate::sniff::NAME && std::path::Path::new(&format!("/sys/class/net/{n}/wireless")).exists())
         .map(|n| {
             let dev = std::fs::canonicalize(format!("/sys/class/net/{n}/device")).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
             (dev.contains("mac80211_hwsim"), n)
@@ -371,17 +371,25 @@ pub(crate) fn find_ap(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, dea
 /// 加入请求和平常不一样的地方。平常连是默认值，只有比较做法时改（[`crate::trial`]）。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Ask {
-    /// 请求里不带 802.11n。
-    pub no_ht: bool,
-    /// 关联上以后发 EAPOL-Start。
-    pub start: bool,
-    /// RSN 元素的能力位。第 2 帧里的还是 0：热点会不认，但是看得出第 1 帧来没来。
-    pub rsn_caps: u16,
+    /// 带上支持的操作类别（元素 59）。
+    pub classes: bool,
+    /// 发重新关联的请求：说自己本来就在这个热点上。
+    pub reassoc: bool,
 }
 
-/// 关联一遍，走四次握手，不装钥匙。`first` 是等第 1 帧多久。`associated` 写成关联上的时刻。
+/// 关联一遍，走四次握手，不装钥匙。开发者模式下录下这一遍的无线帧（[`crate::sniff`]）。`first` 是等第 1 帧多久。`associated` 写成关联上的时刻。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant, ask: Ask, associated: &mut Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
+    let tap = crate::sniff::Tap::start(idx);
+    let r = shake(s, idx, ssid, bss, pmk, own, first, deadline, ask, associated);
+    if let Some(t) = tap {
+        t.finish(&own, &bss.bssid);
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shake(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant, ask: Ask, associated: &mut Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
     // 每遍开新的 socket：上一遍迟到的第 1 帧不能算到这一遍。
     let eapol = wpa::Eapol::open(idx)?;
     s.connect(idx, ssid, &bss.bssid, bss.freq, ask)?;
@@ -389,10 +397,6 @@ pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bs
     eprintln!("[wifi] associated, starting the handshake");
     let now = Instant::now();
     *associated = now;
-    if ask.start {
-        // 版本 2、类型 1（Start）、长度 0。
-        eapol.send_to(&bss.bssid, &[2, 1, 0, 0])?;
-    }
     match wpa::handshake(&eapol, pmk, own, bss.bssid, deadline.min(now + first), deadline.min(now + HANDSHAKE)) {
         Ok(k) => Ok((eapol, k)),
         Err(e) => {
@@ -453,6 +457,8 @@ pub mod nl {
     const NETLINK_ADD_MEMBERSHIP: i32 = 1;
 
     // nl80211 的命令和属性（include/uapi/linux/nl80211.h）。
+    const CMD_NEW_INTERFACE: u8 = 7;
+    const CMD_DEL_INTERFACE: u8 = 8;
     pub const CMD_SET_KEY: u8 = 10;
     pub const CMD_NEW_KEY: u8 = 11;
     const CMD_GET_STATION: u8 = 17;
@@ -476,6 +482,7 @@ pub mod nl {
     const CMD_REGISTER_FRAME: u8 = 58;
     pub const CMD_FRAME: u8 = 59;
     const ATTR_IFINDEX: u16 = 3;
+    const ATTR_IFNAME: u16 = 4;
     const ATTR_MAC: u16 = 6;
     const ATTR_KEY_DATA: u16 = 7;
     const ATTR_KEY_IDX: u16 = 8;
@@ -498,7 +505,7 @@ pub mod nl {
     const ATTR_CIPHER_SUITE_GROUP: u16 = 74;
     const ATTR_WPA_VERSIONS: u16 = 75;
     const ATTR_AKM_SUITES: u16 = 76;
-    const ATTR_DISABLE_HT: u16 = 147;
+    const ATTR_PREV_BSSID: u16 = 79;
     const ATTR_CONTROL_PORT_ETHERTYPE: u16 = 102;
     const ATTR_CONTROL_PORT_NO_ENCRYPT: u16 = 103;
     const ATTR_IFTYPE: u16 = 5;
@@ -518,6 +525,7 @@ pub mod nl {
     const ATTR_SOCKET_OWNER: u16 = 204;
     const IFTYPE_STATION: u32 = 2;
     const IFTYPE_AP: u32 = 3;
+    const IFTYPE_MONITOR: u32 = 6;
     const STA_FLAG_AUTHENTICATED: u32 = 5;
     const STA_FLAG_ASSOCIATED: u32 = 7;
     const KEY_DEFAULT_TYPE_MULTICAST: u16 = 2;
@@ -810,9 +818,10 @@ pub mod nl {
         }
 
         pub(crate) fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32, ask: super::Ask) -> Result<()> {
-            let mut rsn = RSN_IE;
-            let caps = rsn.len() - 2;
-            rsn[caps..].copy_from_slice(&ask.rsn_caps.to_le_bytes());
+            let mut ies = RSN_IE.to_vec();
+            if ask.classes {
+                ies.extend(operating_classes(freq));
+            }
             let mut m = self.cmd(NLM_F_ACK, CMD_CONNECT);
             m.u32(ATTR_IFINDEX, idx)
                 .attr(ATTR_SSID, ssid.as_bytes())
@@ -824,15 +833,15 @@ pub mod nl {
                 .attr(ATTR_CIPHER_SUITES_PAIRWISE, &CIPHER_CCMP.to_ne_bytes())
                 .u32(ATTR_CIPHER_SUITE_GROUP, CIPHER_CCMP)
                 .attr(ATTR_AKM_SUITES, &AKM_PSK.to_ne_bytes())
-                .attr(ATTR_IE, &rsn)
+                .attr(ATTR_IE, &ies)
                 // 802.1X 的门我们自己开：握手完了再放行。
                 // 不设 CONTROL_PORT_NO_ENCRYPT：设了，装上钥匙以后的握手帧也不加密（mac80211 tx.c 的
                 // check_control_port_protocol），换组播钥匙时回的第 2 帧热点不认，回四次就被踢（11-20 真机 10:10）。
                 // 四次握手的帧是装钥匙之前发的，本来就不加密。
                 .flag(ATTR_CONTROL_PORT)
                 .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes());
-            if ask.no_ht {
-                m.flag(ATTR_DISABLE_HT);
+            if ask.reassoc {
+                m.attr(ATTR_PREV_BSSID, bssid);
             }
             self.request(m).context("cannot connect to the access point")?;
             Ok(())
@@ -951,6 +960,21 @@ pub mod nl {
             }
         }
 
+        /// 在 `idx` 同一块芯片上加一块监听网卡（crate::sniff）。
+        pub fn new_monitor(&mut self, idx: u32, name: &str) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_NEW_INTERFACE);
+            m.u32(ATTR_IFINDEX, idx).attr(ATTR_IFNAME, format!("{name}\0").as_bytes()).u32(ATTR_IFTYPE, IFTYPE_MONITOR);
+            self.request(m).context("cannot add the monitor interface")?;
+            Ok(())
+        }
+
+        pub fn del_interface(&mut self, idx: u32) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_DEL_INTERFACE);
+            m.u32(ATTR_IFINDEX, idx);
+            self.request(m).context("cannot remove the interface")?;
+            Ok(())
+        }
+
         // ---- 当热点（crate::ap）----
 
         /// 网卡换成热点（`ap`），或者换回普通的。换之前网卡要放下来。
@@ -1061,6 +1085,22 @@ pub mod nl {
             }
             Ok(first)
         }
+    }
+
+    /// 元素 59：现在用的操作类别在前，后面是都支持的（IEEE 802.11 表 E‑4，全球的编号）。
+    fn operating_classes(freq: u32) -> Vec<u8> {
+        let now = match freq {
+            0..=2483 => 81,
+            2484 => 82,
+            2485..=5240 => 115,
+            5241..=5320 => 118,
+            5321..=5720 => 121,
+            _ => 125,
+        };
+        let all = [128, 127, 126, 125, 124, 123, 122, 121, 120, 119, 118, 117, 116, 115, 84, 83, 81];
+        let mut e = vec![59, 1 + all.len() as u8, now];
+        e.extend(all);
+        e
     }
 
     /// 事件是哪块网卡的。

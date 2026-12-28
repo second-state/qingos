@@ -1692,7 +1692,7 @@ fn wifi_kind(s: qnet::nl80211::Security) -> qscreen::WifiKind {
 #[cfg(feature = "screen")]
 async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcore::config::NetCfg, store: &Store, console: Option<Arc<qconsole::Console>>) {
     match req {
-        qscreen::WifiReq::Scan => match qnet::scan_wifi(Duration::from_secs(10)).await {
+        qscreen::WifiReq::Scan => match qnet::scan_wifi(qnet::SCAN_WAIT).await {
             Ok(list) => h.update(|w| {
                 w.nearby = list.into_iter().map(|n| qscreen::WifiNet { ssid: n.ssid, signal_dbm: n.signal_dbm, kind: wifi_kind(n.security) }).collect();
                 w.busy = None;

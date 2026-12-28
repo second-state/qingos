@@ -20,6 +20,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/boot-fallback-test.sh` | 升级退回，真的 systemd-boot |
 | `image/board/cubiea7z/boot-test/run-tests.sh` | 板子 cubiea7z 的 `boot.cmd`（ADR 0060 第 7 条）：和厂商同版本的 U-Boot 2018.07 里换槽、次数用完、一份写坏、两份都坏；有卡镜像就再起一次到内核。要 docker（第一次编 U-Boot） |
 | `image/game-test.sh` | 参考机型 handheld：十字键从家里开游戏，看画面、听 880 Hz、菜单层（先出 `MACHINE=handheld` 的镜像） |
+| `image/bt-test.sh` | 参考机型 handheld 的蓝牙（ADR 0081）：用 rg34xxsp 的内核和假芯片 `bt-fake`，验从网站装的整条流程（先出 `MACHINE=handheld` 的镜像，再出 rg34xxsp 的内核） |
 | `image/market-test.sh` | 集市（ADR 0037 到 0039）：Mac 上起假集市，掌机拉列表、装、要权限的按 A、自动更新、停用、开、卸（先出 `QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64` 的镜像） |
 | `image/console-switch-test.sh` | 控制台和自动升级的开关（ADR 0080）：不开开发者模式，串口上有 6 位口令、日志里没有；系统页用十字键关控制台和自动升级，端口马上不通；再开机还关着、不自己查更新；点「检查」查一次；打开控制台端口通了（先出 `MACHINE=handheld PRODUCT=update ARCH=arm64` 的镜像） |
 | `image/dev-unlock-test.sh` | 开发者口令和更新通道（ADR 0084）：产品拿掉屏上的开关；不是开发者模式时不能换通道，错的口令不认；对的口令屏上问，十字键按「开启」，重启后是开发者模式，能换到 beta；在控制台关掉，重启后存着的 beta 不管用，取 stable（先出 `MACHINE=handheld PRODUCT=update ARCH=arm64` 的镜像） |

@@ -1,6 +1,8 @@
 //! 把集市接到屏上：屏发 `MarketReq`，这里叫 `qconsole::market` 去做，做完用 `MarketHandle` 写回屏。
 //! 开机一分钟后拉一次列表，以后每天一次；拉完照停用单停 app，自动装不加权限的更新（ADR 0037 第 8、10 条）。
 
+mod site;
+
 use qconsole::market::{Market, Step, Update};
 use qconsole::nearby;
 use qscreen::{MarketHandle, MarketOwn, MarketPeer, MarketReq, MarketStep};
@@ -208,7 +210,8 @@ fn near_off(n: Near) {
 }
 
 /// 起集市：回屏发请求用的那个函数。`me` 是设备名，附近的掌机看到的就是它。
-pub fn start(m: Market, h: MarketHandle, me: &str) -> Arc<dyn Fn(MarketReq) + Send + Sync> {
+/// `bt` 是配置的 `[bluetooth]`：有它才有「网站」那一栏（ADR 0081）。
+pub fn start(m: Market, h: MarketHandle, me: &str, bt: Option<qcore::config::BluetoothCfg>) -> Arc<dyn Fn(MarketReq) + Send + Sync> {
     let m = Arc::new(m);
     // 一次只做一件：在装的时候点了别的，等装完再做。
     let one = Arc::new(tokio::sync::Mutex::new(()));
@@ -227,6 +230,7 @@ pub fn start(m: Market, h: MarketHandle, me: &str) -> Arc<dyn Fn(MarketReq) + Se
             }
         });
     }
+    let site = bt.map(|cfg| site::start(m.clone(), h.clone(), one.clone(), cfg));
     let rt = tokio::runtime::Handle::current();
     let near: Arc<Mutex<Option<Near>>> = Arc::new(Mutex::new(None));
     let me = me.to_string();
@@ -243,6 +247,22 @@ pub fn start(m: Market, h: MarketHandle, me: &str) -> Arc<dyn Fn(MarketReq) + Se
             }
             return;
         }
+        // 「网站」那一栏：送进排队的任务，不等。屏叫这个时拿着屏的锁。
+        match req {
+            MarketReq::Site(on) => {
+                if let Some(s) = &site {
+                    let _ = s.send(site::Msg::Open(on));
+                }
+                return;
+            }
+            MarketReq::SiteAnswer(yes) => {
+                if let Some(s) = &site {
+                    let _ = s.send(site::Msg::Answer(yes));
+                }
+                return;
+            }
+            _ => {}
+        }
         rt.spawn(async move {
             let _one = one.lock().await;
             match req {
@@ -253,7 +273,7 @@ pub fn start(m: Market, h: MarketHandle, me: &str) -> Arc<dyn Fn(MarketReq) + Se
                     Err(_) => eprintln!("[nearby] bad address of {}: {}", p.name, p.addr),
                 },
                 MarketReq::InstallOwn(name, p) => install_own(&m, &h, &name, p).await,
-                MarketReq::Nearby(_) => {}
+                MarketReq::Nearby(_) | MarketReq::Site(_) | MarketReq::SiteAnswer(_) => {}
             }
         });
     })

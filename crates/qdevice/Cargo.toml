@@ -18,6 +18,7 @@ qmcp = { path = "../qmcp", features = ["device-compile"] }
 qnet = { path = "../qnet" }
 qbridge = { path = "../qbridge" }
 qconsole = { path = "../qconsole" }
+qbt = { path = "../qbt" }
 libc = "0.2"
 serde_json.workspace = true
 sha2 = "0.10"

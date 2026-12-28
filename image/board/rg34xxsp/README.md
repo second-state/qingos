@@ -51,7 +51,7 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
   休眠、摇杆、USB OTG、GPU、HDMI 声音都不拿。调研的补丁表有每一个的理由。
 - **键用主线的 gpio-keys**，不用 ROCKNIX 的摇杆驱动（补丁 0140）。键码和 qscreen 的默认表一样，`[screen.keys]` 不用写。
   所以我们的设备树（`qing-rg34xx-sp*.dts`）不照抄 ROCKNIX 的：去掉了 `&joypad` 和 `rocknix-dt-id`。
-- **带着 QEMU 要的几样**（virtio 的屏、键、声音，i6300esb 看门狗）：到货前用这个内核跑 game-test。真机上用不到，多不了多少。
+- **带着 QEMU 要的几样**（virtio 的屏、键、声音，i6300esb 看门狗，蓝牙的假控制器接口 vhci）：到货前用这个内核跑 game-test。真机上用不到，多不了多少。
 - **HDMI 关掉**：插着 HDMI 开机时 qscreen 可能选到它。内核里不编驱动（`kernel.config`），设备树里也要关节点（`&{/soc/hdmi@6000000}`）：
   节点开着、没有驱动时，sun4i-drm 等不齐管线上的设备，`card0` 一直出不来，屏黑。
 - **要的驱动都 =y**：QingOS 不装模块。defconfig 里是 =m 的要在 `kernel.config` 写 =y，比如 codec 的 DMA（`DMA_SUN6I`）。
@@ -65,6 +65,23 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
   （寄存器 0x20：第 0 位是电源键，第 2 位是插上 VBUS），只有第 2 位就关机，芯片关着机接着充。
   关机前把 `boot.scr` 减掉的那一次还给这个槽（`Env::give_back`）：不还的话，插三次线就退回旧槽。读不到寄存器照常开机。
   真机上四种开机读到的值（12-21）：按键 `01`，关着机插线 `04`，插着线按键 `01`，插着线重启 `01`。
+
+## 蓝牙（ADR 0081，没上板）
+
+和 Wi‑Fi 同一颗 RTL8821CS，接在 uart1，H5 协议。主线的 `hci_h5` 加 `btrtl`，固件 `rtl_bt/rtl8821cs_fw.bin`、`rtl8821cs_config.bin` 编进内核。
+QEMU 里只验到 mgmt 以上（`image/bt-test.sh`）。上板照下面验，一步一个结果，记进 HISTORY.md。
+
+1. 串口看开机日志：`dmesg | grep -i blue` 有 `hci0`，有 `RTL: fw version`，没有 `firmware load failed`。
+2. 开发盘的 shell 里看 `ls /sys/class/bluetooth`：有 `hci0`。
+3. 设置 → 系统里开蓝牙，进集市的「网站」一栏。日志有 `[bt] 控制器 hci0：地址 …`。记下地址。
+   地址是 `00:00:00:00:00:00` 或两台一样时，要从 Wi‑Fi 的 MAC 推一个（ADR 0081「后果」）。
+4. 日志有 `[bt] 蓝牙进程在听了`。没有的话看 `[bt]` 开头的错：普通用户能不能听 ATT 的固定信道。
+5. 电脑上的 Chrome 打开 `chrome://bluetooth-internals`，扫描。看得到 `QingOS`，地址每次开那一页都不一样。
+6. 安卓手机的 Chrome 也扫一次。nRF Connect 一类的 app 能连上，能看到 `docs/BLUETOOTH.md` 写的服务和两个特征。
+7. 离开那一页：日志有 `[bt] 「网站」那一栏关了`，手机扫不到 `QingOS`。
+8. 用网站的蓝牙页（另一个会话在写）装一个 300 KB 左右的包。记下用了多久、MTU 是多少（`h` 里的数加 3）。
+9. 装的同时放一首在线的歌或者测一次网速：Wi‑Fi 和蓝牙同一颗芯片，看两边掉不掉线、慢多少。
+10. 蓝牙开着、那一页没开时，看耗电和芯片是不是断电（`[bt]` 日志里控制器关了，`hciconfig` 不在镜像里，看 `/sys/class/bluetooth/hci0`）。
 
 ## 还没做的
 

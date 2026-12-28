@@ -1,0 +1,38 @@
+rtw88: rtw8821c: use a 10 us SIFS for CCK
+
+SIFS is 10 us in the 2.4 GHz band. rtw8821c sets the CCK SIFS to 16 us.
+rtw8822c sets it to 10 us, and also sets the response SIFS.
+
+A capture on 2026-12-28 agrees: at 1 Mbps the ACK of an RTL8821CS starts
+18-20 us after the frame, on the same scale where other stations are at
+9-18 us and an iPhone access point is at 12-13 us.
+
+Not tested on a board. It is not known if this register is what sets the ACK
+time, or if the late ACK has a part in the failed joins to an iPhone hotspot.
+
+diff --git a/drivers/net/wireless/realtek/rtw88/rtw8821c.c b/drivers/net/wireless/realtek/rtw88/rtw8821c.c
+index ee689fa..69e0a54 100644
+--- a/drivers/net/wireless/realtek/rtw88/rtw8821c.c
++++ b/drivers/net/wireless/realtek/rtw88/rtw8821c.c
+@@ -233,6 +233,7 @@ static int rtw8821c_mac_init(struct rtw_dev *rtwdev)
+ 	rtw_write8(rtwdev, REG_SLOT, WLAN_SLOT_TIME);
+ 	rtw_write8(rtwdev, REG_PIFS, WLAN_PIFS_TIME);
+ 	rtw_write32(rtwdev, REG_SIFS, WLAN_SIFS_CFG);
++	rtw_write16(rtwdev, REG_RESP_SIFS_CCK, WLAN_RESP_SIFS_CCK);
+ 	rtw_write16(rtwdev, REG_EDCA_VO_PARAM + 2, WLAN_VO_TXOP_LIMIT);
+ 	rtw_write16(rtwdev, REG_EDCA_VI_PARAM + 2, WLAN_VI_TXOP_LIMIT);
+ 	rtw_write32(rtwdev, REG_RD_NAV_NXT, WLAN_NAV_CFG);
+diff --git a/drivers/net/wireless/realtek/rtw88/rtw8821c.h b/drivers/net/wireless/realtek/rtw88/rtw8821c.h
+index ea85b7e..9c118ab 100644
+--- a/drivers/net/wireless/realtek/rtw88/rtw8821c.h
++++ b/drivers/net/wireless/realtek/rtw88/rtw8821c.h
+@@ -126,7 +126,8 @@ extern const struct rtw_chip_info rtw8821c_hw_spec;
+ #define WLAN_PIFS_TIME		0x19
+ #define WLAN_SIFS_CCK_CONT_TX	0xA
+ #define WLAN_SIFS_OFDM_CONT_TX	0xE
+-#define WLAN_SIFS_CCK_TRX	0x10
++#define WLAN_SIFS_CCK_TRX	0xA
++#define WLAN_RESP_SIFS_CCK	0x0A0A
+ #define WLAN_SIFS_OFDM_TRX	0x10
+ #define WLAN_VO_TXOP_LIMIT	0x186
+ #define WLAN_VI_TXOP_LIMIT	0x3BC

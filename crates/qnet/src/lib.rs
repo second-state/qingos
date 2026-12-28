@@ -372,6 +372,7 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
         (true, false) => wait_wireless(timeout.min(Duration::from_secs(10))).await,
         (false, _) => wifi::first_wireless(),
     };
+    let tries = if wifi.is_some() && wireless.is_some() { dhcp::TRIES_WIFI } else { dhcp::TRIES };
     let ifname = match (wifi, wireless) {
         (Some(w), Some(wl)) => {
             ifconfig::up(&wl)?;
@@ -389,11 +390,11 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
         }
         (None, _) => ifconfig::first_interface()?,
     };
-    let timeout = timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(5));
+    let timeout = timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(tries.iter().sum::<u64>() + 1));
     ifconfig::up(&ifname)?;
     let mac = ifconfig::hwaddr(&ifname)?;
 
-    let lease = match tokio::time::timeout(timeout, dhcp::obtain(&ifname, mac)).await {
+    let lease = match tokio::time::timeout(timeout, dhcp::obtain(&ifname, mac, tries)).await {
         Ok(Ok(l)) => l,
         // 没有 DHCP（网线直接插电脑上）：给自己一个链路本地地址 169.254.x.y，mDNS 照样叫得出名字，
         // 控制台照样能开；只是上不了外网。地址从 MAC 算，每次一样。
@@ -649,7 +650,7 @@ fn inet_checksum(b: &[u8]) -> u16 {
 async fn renew(ifname: &str, timeout: Duration) -> Result<NetInfo> {
     let _busy = BUSY.lock().await;
     let mac = ifconfig::hwaddr(ifname)?;
-    let lease = tokio::time::timeout(timeout, dhcp::obtain(ifname, mac)).await.map_err(|_| anyhow!("not renewed in {timeout:?}"))??;
+    let lease = tokio::time::timeout(timeout, dhcp::obtain(ifname, mac, dhcp::TRIES)).await.map_err(|_| anyhow!("not renewed in {timeout:?}"))??;
     apply(ifname.to_string(), lease)
 }
 

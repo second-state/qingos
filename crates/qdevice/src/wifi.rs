@@ -261,6 +261,7 @@ mod tests {
             ("no DHCP reply (type 5)", "IP address", "没拿到地址"),
             ("wait for the association: the access point refused the association (status code 17)", "refused to connect (status 17)", "状态码 17"),
             ("wait for the association: the access point disconnected", "dropped the connection", "断开了"),
+            ("wait for the association: timeout, the access point did not answer", "did not answer", "没有回应"),
             ("wait for the association: timeout", "did not answer", "没有回应"),
             ("cannot install the group key: nl80211 refused", "encryption", "加密"),
             ("no address in 20s. Using the link-local address 169.254.1.2 for now (visible only on the local network)", "IP address", "没拿到地址"),

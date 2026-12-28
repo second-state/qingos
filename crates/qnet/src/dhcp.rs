@@ -43,14 +43,19 @@ pub struct Lease {
     pub lease_secs: u32,
 }
 
-/// 在这块网卡上拿一个租约。每一步最多试三次，每次等两秒。
-pub async fn obtain(ifname: &str, mac: [u8; 6]) -> Result<Lease> {
+/// 每一步问几遍，每遍等几秒：有线的，和续租。
+pub const TRIES: &[u64] = &[2, 2, 2];
+/// 刚连上 Wi‑Fi 时。12-28 真机：iPhone 热点刚关联上时六秒没答，再连一次是三秒才答。前面问得密，总共等久一点。
+pub const TRIES_WIFI: &[u64] = &[1, 1, 2, 3, 4, 5];
+
+/// 在这块网卡上拿一个租约。每一步照 `tries`（[`TRIES`]、[`TRIES_WIFI`]）问。
+pub async fn obtain(ifname: &str, mac: [u8; 6], tries: &[u64]) -> Result<Lease> {
     let sock = Raw::open(ifname)?;
     let xid = xid(mac);
 
-    let offer = exchange(&sock, &build(DISCOVER, xid, mac, None, None), xid, OFFER).await?;
+    let offer = exchange(&sock, &build(DISCOVER, xid, mac, None, None), xid, OFFER, tries).await?;
     let req = build(REQUEST, xid, mac, Some(offer.ip), Some(offer.server));
-    let ack = exchange(&sock, &req, xid, ACK).await?;
+    let ack = exchange(&sock, &req, xid, ACK, tries).await?;
     Ok(ack)
 }
 
@@ -212,25 +217,27 @@ async fn open(ifname: &str, port: u16) -> Result<UdpSocket> {
     }
 }
 
-async fn exchange(sock: &Raw, packet: &[u8], xid: u32, want: u8) -> Result<Lease> {
+async fn exchange(sock: &Raw, packet: &[u8], xid: u32, want: u8, tries: &[u64]) -> Result<Lease> {
     let mut buf = vec![0u8; 1500];
-    for attempt in 1..=3 {
+    for (i, secs) in tries.iter().enumerate() {
         sock.send(packet).await?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(*secs);
         loop {
             let got = tokio::time::timeout_at(deadline, sock.recv(&mut buf)).await;
             let Ok(Ok(range)) = got else { break };
             match parse(&buf[range], xid) {
-                Some((kind, lease)) if kind == want => return Ok(lease),
+                Some((kind, lease)) if kind == want => {
+                    if i > 0 {
+                        eprintln!("[net] DHCP answered (type {want}) after {} requests", i + 1);
+                    }
+                    return Ok(lease);
+                }
                 Some((NAK, _)) => bail!("the DHCP server refused"),
                 _ => continue,
             }
         }
-        if attempt == 3 {
-            bail!("no DHCP reply (type {want})");
-        }
     }
-    unreachable!()
+    bail!("no DHCP reply (type {want})")
 }
 
 /// DHCP 服务端：在 `ifname` 上给来要地址的发 `me` 那个 /24 网段里的地址（.100 起，同一台每次一样），

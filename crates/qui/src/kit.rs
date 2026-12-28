@@ -482,12 +482,10 @@ pub fn mark_on(d: f32, color: Color, k: Color) -> El {
     let c = |a: u8| color.with_alpha((a as u32 * color.3 as u32 / 255) as u8);
     let stops = vec![(0.0, k), (0.475, k), (0.505, c(255)), (0.62, c(255)), (0.655, c(92)), (0.76, c(38)), (1.0, c(0))];
     // 右下角一个被吸进去的人（dragon 定）：头已经在环里面，身子跨过环出去。和环合起来像一个 Q。
-    // 人的下面先用底色画大一圈的，人跨过环的地方留一道缝。
-    // 人画成不透明的：颜色带透明度时先和底色混好，不然环里外的底不一样，身子上看得出一道界。
+    // 人画成不透明的：颜色带透明度时先和底色混好，不然人和环叠着的地方更亮，身子上看得出一道界。
     let mix = |a: u8, b: u8| ((a as u32 * (255 - color.3 as u32) + b as u32 * color.3 as u32) / 255) as u8;
     let solid = Color::rgb(mix(k.0, color.0), mix(k.1, color.1), mix(k.2, color.2));
-    let part = |g: crate::Glyph, color: Color| El::Icon { icon: crate::Icon::Glyph(g), d, color };
-    let figure = El::stack(part(crate::Glyph::MarkFigureGap, k), part(crate::Glyph::MarkFigure, solid));
+    let figure = El::Icon { icon: crate::Icon::Glyph(crate::Glyph::MarkFigure), d, color: solid };
     El::boxed(Surface::None, 0.0, figure)
         .w(Len::Px(d))
         .h(Len::Px(d))

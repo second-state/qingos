@@ -664,6 +664,20 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
+        ("POST", "/api/debug/wifi-join") => {
+            // 开发者查「有时加入不了」：{"ssid":"…","rounds":5}。反复加入一个存过的热点，比较几种做法各成几次。
+            // 做的时候断网，做完连回来；结果在日志里找 [wifi-trial]。一轮约一分钟。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let rounds = body["rounds"].as_u64().unwrap_or(5).clamp(1, 30) as u32;
+            let r = match qnet::wifi_trial(body["ssid"].as_str().unwrap_or(""), rounds, std::time::Duration::from_secs(inner.deps.cfg.net.timeout_secs.max(20))) {
+                Ok(()) => json!({"ok":true,"rounds":rounds}),
+                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
         ("POST", "/api/debug/suspend") => {
             // 开发者试休眠（rg34xxsp，12-15）：先回话，一秒后往 /sys/power/state 写 mem。醒了在日志里说睡了多久。
             // 合盖就睡的逻辑没接上之前，只有这一个入口。

@@ -36,6 +36,8 @@ pub mod usbline;
 #[cfg(target_os = "linux")]
 pub mod mdns;
 #[cfg(target_os = "linux")]
+pub mod trial;
+#[cfg(target_os = "linux")]
 pub mod wifi;
 #[cfg(not(target_os = "linux"))]
 pub mod mdns {
@@ -48,6 +50,40 @@ use anyhow::{anyhow, Result};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::RwLock;
 use std::time::Duration;
+
+/// 反复加入存过的热点 `ssid`，比较几种做法各成几次（[`trial`]），做完连回原来的网。结果写在日志里。
+/// 马上返回：没存过这个热点、没有无线网卡是错。
+#[cfg(target_os = "linux")]
+pub fn wifi_trial(ssid: &str, rounds: u32, timeout: Duration) -> Result<()> {
+    let cfg = KNOWN.lock().unwrap().iter().find(|k| k.ssid == ssid).cloned().ok_or_else(|| anyhow!("{ssid} is not a saved Wi‑Fi network: join it once on the screen first"))?;
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("no wireless network card"))?;
+    tokio::spawn(async move {
+        // 先让控制台把话回完。
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        {
+            let _busy = BUSY.lock().await;
+            eprintln!("[wifi-trial] joining {} {rounds} rounds, {} ways each round", cfg.ssid, trial::WAYS.len());
+            let _ = ifconfig::up(&wl);
+            let _ = wifi::disconnect(&wl);
+            match tokio::task::spawn_blocking(move || trial::run(&wl, &cfg, rounds)).await {
+                Ok(Ok(r)) => trial::summary(&r).iter().for_each(|l| eprintln!("[wifi-trial] {l}")),
+                Ok(Err(e)) => eprintln!("[wifi-trial] stopped: {e:#}"),
+                Err(e) => eprintln!("[wifi-trial] stopped: {e}"),
+            }
+        }
+        let want = wifi_want();
+        match bring_up_known(timeout, want).await {
+            Ok(i) => eprintln!("[wifi-trial] done, back online: {i}"),
+            Err(e) => eprintln!("[wifi-trial] done, not back online yet: {e:#}"),
+        }
+    });
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn wifi_trial(_ssid: &str, _rounds: u32, _timeout: Duration) -> Result<()> {
+    Err(anyhow!("Wi‑Fi works only on Linux"))
+}
 
 /// 联上网之后的样子。
 #[derive(Debug, Clone)]

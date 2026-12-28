@@ -27,7 +27,6 @@ pub mod nl80211;
 pub mod portal;
 pub mod web;
 pub mod probe;
-pub mod sniff;
 pub mod sntp;
 pub mod ws;
 #[cfg(target_os = "linux")]
@@ -36,8 +35,6 @@ pub mod ifconfig;
 pub mod usbline;
 #[cfg(target_os = "linux")]
 pub mod mdns;
-#[cfg(target_os = "linux")]
-pub mod trial;
 #[cfg(target_os = "linux")]
 pub mod wifi;
 #[cfg(not(target_os = "linux"))]
@@ -51,40 +48,6 @@ use anyhow::{anyhow, Result};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::RwLock;
 use std::time::Duration;
-
-/// 反复加入存过的热点 `ssid`，比较几种做法各成几次（[`trial`]），做完连回原来的网。结果写在日志里。
-/// 马上返回：没存过这个热点、没有无线网卡是错。
-#[cfg(target_os = "linux")]
-pub fn wifi_trial(ssid: &str, rounds: u32, timeout: Duration) -> Result<()> {
-    let cfg = KNOWN.lock().unwrap().iter().find(|k| k.ssid == ssid).cloned().ok_or_else(|| anyhow!("{ssid} is not a saved Wi‑Fi network: join it once on the screen first"))?;
-    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("no wireless network card"))?;
-    tokio::spawn(async move {
-        // 先让控制台把话回完。
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        {
-            let _busy = BUSY.lock().await;
-            eprintln!("[wifi-trial] joining {} {rounds} rounds, {} ways each round", cfg.ssid, trial::WAYS.len());
-            let _ = ifconfig::up(&wl);
-            let _ = wifi::disconnect(&wl);
-            match tokio::task::spawn_blocking(move || trial::run(&wl, &cfg, rounds)).await {
-                Ok(Ok(r)) => trial::summary(&r).iter().for_each(|l| eprintln!("[wifi-trial] {l}")),
-                Ok(Err(e)) => eprintln!("[wifi-trial] stopped: {e:#}"),
-                Err(e) => eprintln!("[wifi-trial] stopped: {e}"),
-            }
-        }
-        let want = wifi_want();
-        match bring_up_known(timeout, want).await {
-            Ok(i) => eprintln!("[wifi-trial] done, back online: {i}"),
-            Err(e) => eprintln!("[wifi-trial] done, not back online yet: {e:#}"),
-        }
-    });
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn wifi_trial(_ssid: &str, _rounds: u32, _timeout: Duration) -> Result<()> {
-    Err(anyhow!("Wi‑Fi works only on Linux"))
-}
 
 /// 联上网之后的样子。
 #[derive(Debug, Clone)]
@@ -353,16 +316,24 @@ pub fn wifi_survey() -> Vec<nl80211::Survey> {
     Vec::new()
 }
 
+/// 热点是 iPhone 开的、它不肯让我们加入时调一次：请人去手机上打开「个人热点」那一页。调了以后还接着试（[`wifi::PHONE_WAIT`]）。
+pub type AskPhone = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// 照 `wifi` 联网，不请人去动手机：开机、掉线重连、退回原来的网用。
+pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInfo> {
+    bring_up_asking(timeout, wifi, None).await
+}
+
 /// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
 #[cfg(not(target_os = "linux"))]
-pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetInfo> {
+pub async fn bring_up_asking(_timeout: Duration, _wifi: Option<WifiCfg>, _ask_phone: Option<AskPhone>) -> Result<NetInfo> {
     Err(anyhow!("QingOS manages the network only on Linux. Here the host system does"))
 }
 
 /// 把网卡配好：给了 Wi‑Fi 就先连热点（纯 Rust 的 WPA2 握手），再 DHCP；没给或者没无线网卡就用第一块有线的。
-/// 整个过程最多等 `timeout`。开机调一次；屏上换 Wi‑Fi 时再调。
+/// 整个过程最多等 `timeout`。开机调一次；屏上换 Wi‑Fi 时再调。人在等着的时候给 `ask_phone`：iPhone 的热点会多等一会儿。
 #[cfg(target_os = "linux")]
-pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInfo> {
+pub async fn bring_up_asking(timeout: Duration, wifi: Option<WifiCfg>, ask_phone: Option<AskPhone>) -> Result<NetInfo> {
     let _busy = BUSY.lock().await;
     *WANT.lock().unwrap() = wifi.clone();
     ifconfig::up("lo").ok();
@@ -391,7 +362,7 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
             wifi::disconnect(&wl)?;
             let cfg = wifi::WifiCfg { ssid: w.ssid, psk: w.psk };
             // 连热点是同步的 socket 活，别占住 tokio 的线程。
-            let link = tokio::task::spawn_blocking(move || wifi::connect(&wl, &cfg, timeout)).await??;
+            let link = tokio::task::spawn_blocking(move || wifi::connect(&wl, &cfg, timeout, ask_phone.as_deref())).await??;
             eprintln!("[wifi] connected {} ({} dBm)", link.ifname, link.signal_dbm);
             link.ifname
         }

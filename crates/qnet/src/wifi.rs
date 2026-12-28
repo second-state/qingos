@@ -64,7 +64,7 @@ pub fn scan_all(ifname: &str, timeout: Duration) -> Result<Vec<nl::Bss>> {
     let idx = ifindex(ifname)?;
     let mut s = nl::Nl80211::open()?;
     // 网卡正忙（刚起来、正在连）时扫描起不来：等一下再试。
-    while let Err(e) = s.trigger_scan(idx, "", &[]) {
+    while let Err(e) = s.trigger_scan(idx, "", &[], 0) {
         if Instant::now() + Duration::from_secs(2) >= deadline {
             return Err(e);
         }
@@ -364,9 +364,9 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
 }
 
 /// 只扫 `on` 这几个频率。只认这一遍真听到的：内核还留着三十秒里的旧结果，热点可能已经不在那里了。
-fn find_on(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, on: &[u32], deadline: Instant) -> Result<Option<nl::Bss>> {
+fn find_on(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, on: &[u32], dwell: u16, deadline: Instant) -> Result<Option<nl::Bss>> {
     let began = Instant::now();
-    s.trigger_scan(idx, ssid, on)?;
+    s.trigger_scan(idx, ssid, on, dwell)?;
     if !s.wait_scan_done(idx, deadline.min(began + Duration::from_secs(3)))? {
         return Ok(None);
     }
@@ -379,14 +379,18 @@ fn find_on(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, on: &[u32], de
 pub(crate) fn find_ap(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, deadline: Instant) -> Result<nl::Bss> {
     let on = SEEN_ON.lock().unwrap().get(ssid).cloned().unwrap_or_default();
     if !on.is_empty() {
-        match find_on(s, idx, ssid, open, &on, deadline) {
-            Ok(Some(b)) => return Ok(b),
-            Ok(None) => eprintln!("[wifi] {ssid} is not on {on:?} MHz any more, scanning all channels"),
-            Err(e) => eprintln!("[wifi] cannot scan only {on:?} MHz, scanning all channels: {e:#}"),
+        // 没听到就再听久一点：iPhone 的热点有时 307 毫秒才发一次信标（12-28 真机），内核每个信道只停 60 到 110 毫秒。
+        for dwell in [0, 330] {
+            match find_on(s, idx, ssid, open, &on, dwell, deadline) {
+                Ok(Some(b)) => return Ok(b),
+                Ok(None) => {}
+                Err(e) => eprintln!("[wifi] cannot scan only {on:?} MHz: {e:#}"),
+            }
         }
+        eprintln!("[wifi] {ssid} did not answer on {on:?} MHz, scanning all channels");
     }
     loop {
-        if let Err(e) = s.trigger_scan(idx, ssid, &[]) {
+        if let Err(e) = s.trigger_scan(idx, ssid, &[], 0) {
             // 网卡正忙（刚起来、上一次扫描没完）：等一下再来。
             eprintln!("[wifi] {e:#}, scanning again soon");
             std::thread::sleep(Duration::from_secs(2));
@@ -569,6 +573,7 @@ pub mod nl {
     const ATTR_DONT_WAIT_FOR_ACK: u16 = 142;
     const ATTR_PROBE_RESP: u16 = 145;
     const ATTR_SOCKET_OWNER: u16 = 204;
+    const ATTR_MEASUREMENT_DURATION: u16 = 235;
     const IFTYPE_STATION: u32 = 2;
     const IFTYPE_AP: u32 = 3;
     const IFTYPE_MONITOR: u32 = 6;
@@ -801,14 +806,17 @@ pub mod nl {
             Msg::new(self.family, flags, self.seq, cmd)
         }
 
-        /// `freqs` 是只扫哪几个频率（MHz），空的是全扫。
-        pub fn trigger_scan(&mut self, idx: u32, ssid: &str, freqs: &[u32]) -> Result<()> {
+        /// `freqs` 是只扫哪几个频率（MHz），空的是全扫。`dwell` 是每个频率停多久（单位 1.024 毫秒），0 是照内核的。
+        pub fn trigger_scan(&mut self, idx: u32, ssid: &str, freqs: &[u32], dwell: u16) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_TRIGGER_SCAN);
             m.u32(ATTR_IFINDEX, idx).nested(ATTR_SCAN_SSIDS, &[(1, ssid.as_bytes())]);
             if !freqs.is_empty() {
                 let list: Vec<[u8; 4]> = freqs.iter().map(|f| f.to_ne_bytes()).collect();
                 let items: Vec<(u16, &[u8])> = list.iter().enumerate().map(|(i, f)| (i as u16 + 1, &f[..])).collect();
                 m.nested(ATTR_SCAN_FREQUENCIES, &items);
+            }
+            if dwell > 0 {
+                m.attr(ATTR_MEASUREMENT_DURATION, &dwell.to_ne_bytes());
             }
             self.request(m).context("cannot start the scan")?;
             Ok(())

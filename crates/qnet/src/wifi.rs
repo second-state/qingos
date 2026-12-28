@@ -298,7 +298,7 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
     let mut round = 0;
     let (eapol, keys) = loop {
-        let e = match shake_once(&mut s, idx, &cfg.ssid, &bss, &pmk, own, FIRST_FRAME[round], deadline, false, false, &mut Instant::now()) {
+        let e = match shake_once(&mut s, idx, &cfg.ssid, &bss, &pmk, own, FIRST_FRAME[round], deadline, Ask::default(), &mut Instant::now()) {
             Ok(done) => break done,
             Err(e) => e,
         };
@@ -355,18 +355,28 @@ pub(crate) fn find_ap(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, dea
     }
 }
 
-/// 关联一遍，走四次握手，不装钥匙。`first` 是等第 1 帧多久。`no_ht` 是请求里不带 802.11n（只有比较做法时用，[`crate::trial`]）。
-/// `start` 是关联上以后发 EAPOL-Start（也只在比较时用）。`associated` 写成关联上的时刻。
+/// 加入请求和平常不一样的地方。平常连是默认值，只有比较做法时改（[`crate::trial`]）。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Ask {
+    /// 请求里不带 802.11n。
+    pub no_ht: bool,
+    /// 关联上以后发 EAPOL-Start。
+    pub start: bool,
+    /// RSN 元素的能力位。第 2 帧里的还是 0：热点会不认，但是看得出第 1 帧来没来。
+    pub rsn_caps: u16,
+}
+
+/// 关联一遍，走四次握手，不装钥匙。`first` 是等第 1 帧多久。`associated` 写成关联上的时刻。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant, no_ht: bool, start: bool, associated: &mut Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
+pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant, ask: Ask, associated: &mut Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
     // 每遍开新的 socket：上一遍迟到的第 1 帧不能算到这一遍。
     let eapol = wpa::Eapol::open(idx)?;
-    s.connect(idx, ssid, &bss.bssid, bss.freq, no_ht)?;
+    s.connect(idx, ssid, &bss.bssid, bss.freq, ask)?;
     s.wait_connected(idx, deadline)?;
     eprintln!("[wifi] associated, starting the handshake");
     let now = Instant::now();
     *associated = now;
-    if start {
+    if ask.start {
         // 版本 2、类型 1（Start）、长度 0。
         eapol.send_to(&bss.bssid, &[2, 1, 0, 0])?;
     }
@@ -778,7 +788,10 @@ pub mod nl {
             Ok(())
         }
 
-        pub fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32, no_ht: bool) -> Result<()> {
+        pub fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32, ask: super::Ask) -> Result<()> {
+            let mut rsn = RSN_IE;
+            let caps = rsn.len() - 2;
+            rsn[caps..].copy_from_slice(&ask.rsn_caps.to_le_bytes());
             let mut m = self.cmd(NLM_F_ACK, CMD_CONNECT);
             m.u32(ATTR_IFINDEX, idx)
                 .attr(ATTR_SSID, ssid.as_bytes())
@@ -790,14 +803,14 @@ pub mod nl {
                 .attr(ATTR_CIPHER_SUITES_PAIRWISE, &CIPHER_CCMP.to_ne_bytes())
                 .u32(ATTR_CIPHER_SUITE_GROUP, CIPHER_CCMP)
                 .attr(ATTR_AKM_SUITES, &AKM_PSK.to_ne_bytes())
-                .attr(ATTR_IE, &RSN_IE)
+                .attr(ATTR_IE, &rsn)
                 // 802.1X 的门我们自己开：握手完了再放行。
                 // 不设 CONTROL_PORT_NO_ENCRYPT：设了，装上钥匙以后的握手帧也不加密（mac80211 tx.c 的
                 // check_control_port_protocol），换组播钥匙时回的第 2 帧热点不认，回四次就被踢（11-20 真机 10:10）。
                 // 四次握手的帧是装钥匙之前发的，本来就不加密。
                 .flag(ATTR_CONTROL_PORT)
                 .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes());
-            if no_ht {
+            if ask.no_ht {
                 m.flag(ATTR_DISABLE_HT);
             }
             self.request(m).context("cannot connect to the access point")?;

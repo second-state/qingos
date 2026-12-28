@@ -25,9 +25,12 @@ pub enum Way {
     NoHt,
     /// 关联上以后主动请热点开始（EAPOL-Start）。
     Start,
+    /// RSN 能力位照热点信标里的写（16 个重放计数器）。这种握手走不完：
+    /// 没成的原因不是「没发第 1 帧」，就是这种有用。
+    RsnCaps,
 }
 
-pub const WAYS: [Way; 7] = [Way::Scan, Way::Quick, Way::Wait, Way::Reset, Way::NewMac, Way::NoHt, Way::Start];
+pub const WAYS: [Way; 8] = [Way::Scan, Way::Quick, Way::Wait, Way::Reset, Way::NewMac, Way::NoHt, Way::Start, Way::RsnCaps];
 
 /// 一次的结果：第 1 帧到握手完花了多少毫秒，或者为什么没成。
 type Outcome = std::result::Result<u128, String>;
@@ -115,8 +118,9 @@ fn one(ifname: &str, cfg: &WifiCfg, pmk: &[u8; 32], way: Way) -> Result<u128> {
         None => wifi::find_ap(&mut s, idx, &cfg.ssid, false, deadline)?,
     };
     let own = ifconfig::hwaddr(ifname)?;
+    let ask = wifi::Ask { no_ht: way == Way::NoHt, start: way == Way::Start, rsn_caps: if way == Way::RsnCaps { 0x000c } else { 0 } };
     let mut associated = Instant::now();
-    wifi::shake_once(&mut s, idx, &cfg.ssid, &bss, pmk, own, Duration::from_secs(3), deadline, way == Way::NoHt, way == Way::Start, &mut associated)?;
+    wifi::shake_once(&mut s, idx, &cfg.ssid, &bss, pmk, own, Duration::from_secs(3), deadline, ask, &mut associated)?;
     Ok(associated.elapsed().as_millis())
 }
 

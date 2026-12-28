@@ -191,6 +191,7 @@ fn english(s: &str) -> Option<&'static str> {
         "信号中" => "Medium signal",
         "信号弱" => "Weak signal",
         "连接" => "Join",
+        "改密码" => "Password",
         // 填表
         "口令" => "Password",
         "名字" => "Name",

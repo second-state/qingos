@@ -616,6 +616,8 @@ pub enum WifiReq {
     Scan,
     /// 连这个网络。口令只经过这里，存在设备上，不进日志。没有密码的网络口令是空的。
     Join { ssid: String, psk: String },
+    /// 连这个网络，用设备上存着的口令。口令由运行时去读，不经过屏。
+    JoinSaved { ssid: String },
     /// 断开，再连现在这个，拿一个新的登录页（ADR 0079 第 20 条）。
     Rejoin,
 }
@@ -662,6 +664,10 @@ pub struct WifiView {
     /// 连着的名字和地址。
     pub current: Option<(String, String)>,
     pub nearby: Vec<WifiNet>,
+    /// 设备上存着口令的网络的名字（只有名字）。点它们的「连接」不出键盘。
+    pub saved: Vec<String>,
+    /// 刚才没连上的网络。它存着口令时多一个「改密码」：热点可能换了密码。
+    pub failed: Option<String>,
     /// 正在连：给人看的一句话。这时候不能再点别的网络。
     pub busy: Option<String>,
     /// 正在扫。上次扫到的还列着，照样能点「连接」。

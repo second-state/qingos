@@ -306,6 +306,8 @@ pub enum Act {
     WifiScan,
     /// 点了附近的一个网络：开表填口令。
     WifiPick(String),
+    /// 重新输这个网络的口令，不用存着的那个。
+    WifiRetype(String),
     /// 家上「没有网络」的横条：直接去 Wi‑Fi 页。
     WifiOpen,
     /// 「Wi‑Fi 要网页登录」：开浏览器去登录页（ADR 0079）。
@@ -509,9 +511,17 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             // 没有密码的不出键盘，直接连。
             if v.wifi.nearby.iter().any(|n| n.ssid == ssid && n.kind == WifiKind::Open) {
                 join_wifi(v, ssid, String::new());
+            } else if v.wifi.saved.contains(&ssid) {
+                // 以前连上过，口令存着：不再问人要。
+                start_join(v, &ssid);
+                (v.wifi_req)(WifiReq::JoinSaved { ssid });
             } else {
                 v.entry = Some(Entry::wifi(&ssid));
             }
+        }
+        Act::WifiRetype(ssid) => {
+            v.note.clear();
+            v.entry = Some(Entry::wifi(&ssid));
         }
         Act::Open { app, ref_ } => {
             // app 给这个 ref 交过页：开页，不开卡（ADR 0009）。
@@ -1390,15 +1400,20 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
     None
 }
 
-/// Wi‑Fi 页的列表换了：选中框原来在哪个网络的「连接」上，还在那个网络上；它不在这一屏了就不选。
+/// Wi‑Fi 页的列表换了：选中框原来在哪个网络的「连接」「改密码」上，还在那个网络上；它不在这一屏了就不选。
 /// 不然按 A 会连到排到那个位置的另一个网络。`old` 是上一帧的，`v.focus` 说的是上一帧里的第几个。
 pub(crate) fn keep_wifi_focus(v: &mut View, old_hits: &[qui::Hit], old: &[(u32, Act)], hits: &[qui::Hit], actions: &[(u32, Act)]) {
     if v.tab != Tab::Settings || v.page != Page::Wifi || v.entry.is_some() || v.wifi.busy.is_some() {
         return;
     }
     let was = focusable(old_hits, old);
-    let Some((_, Act::WifiPick(ssid))) = v.focus.and_then(|i| was.get(i.min(was.len().checked_sub(1)?))) else { return };
-    v.focus = focusable(hits, actions).iter().position(|(_, a)| matches!(a, Act::WifiPick(s) if s == ssid));
+    let Some((_, on)) = v.focus.and_then(|i| was.get(i.min(was.len().checked_sub(1)?))) else { return };
+    let now = focusable(hits, actions);
+    v.focus = match on {
+        Act::WifiPick(ssid) => now.iter().position(|(_, a)| matches!(a, Act::WifiPick(s) if s == ssid)),
+        Act::WifiRetype(ssid) => now.iter().position(|(_, a)| matches!(a, Act::WifiRetype(s) if s == ssid)),
+        _ => return,
+    };
 }
 
 /// 选中框画在哪：选中的那个按钮的点中区。
@@ -4598,17 +4613,22 @@ fn joining(ssid: &str) -> String {
 
 /// 去连这个 Wi‑Fi，页上写在连。没有密码的 `psk` 是空的。
 fn join_wifi(v: &mut View, ssid: String, psk: String) {
-    v.wifi.busy = Some(joining(&ssid));
+    start_join(v, &ssid);
+    (v.wifi_req)(WifiReq::Join { ssid, psk });
+}
+
+/// 页上写在连这个 Wi‑Fi。
+fn start_join(v: &mut View, ssid: &str) {
+    v.wifi.busy = Some(joining(ssid));
     // 正在扫的那一遍不要了：运行时停掉它（WifiReq::Join），结果也不收。
     v.wifi.scanning = false;
     v.wifi.note.clear();
     // 网卡马上离开原来那个网：勾和「网页登录」这就摘掉，不然点了没有用。
     (v.wifi.current, v.wifi.login, v.wifi.unsure) = (None, false, false);
     (v.wifi.ask, v.wifi.ask_later) = (None, false);
-    (v.wifi_req)(WifiReq::Join { ssid, psk });
 }
 
-/// 设置「Wi‑Fi」：正在做什么、连着哪个，下面是附近的网络，信号强的在前。点「连」输口令。
+/// 设置「Wi‑Fi」：正在做什么、连着哪个，下面是附近的网络，信号强的在前。点「连接」输口令；存着口令的直接连。
 fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
     let w = &v.wifi;
     let title = |s: &str| El::text(s, TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1));
@@ -4642,9 +4662,11 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
             _ => "信号弱",
         });
         let here = w.current.as_ref().filter(|(s, _)| *s == n.ssid);
+        let saved = n.kind == WifiKind::Password && w.saved.contains(&n.ssid);
         let line = match here {
             Some((_, ip)) => format!("{strength} · {ip}"),
             None => match n.kind {
+                WifiKind::Password if saved => pick(format!("{strength} · 存了密码"), format!("{strength} · saved")),
                 WifiKind::Password => format!("{strength} · {} dBm", n.signal_dbm),
                 WifiKind::Open => pick(format!("{strength} · 没有密码"), format!("{strength} · no password")),
                 WifiKind::Wpa3 => pick(format!("{strength} · 只认 WPA3，不能连接"), format!("{strength} · WPA3 only, cannot join")),
@@ -4655,7 +4677,13 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
         let right = match here {
             Some(_) => vec![check_mark()],
             // 扫着的时候也给：列着的是上次扫到的，等扫完才给，按钮要晚十几秒（12-28 dragon）。
-            None if matches!(n.kind, WifiKind::Password | WifiKind::Open) && w.busy.is_none() => vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连接"))],
+            None if matches!(n.kind, WifiKind::Password | WifiKind::Open) && w.busy.is_none() => {
+                let mut buttons = vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连接"))];
+                if saved && w.failed.as_ref() == Some(&n.ssid) {
+                    buttons.insert(0, button_s(b.id(Act::WifiRetype(n.ssid.clone())), tr("改密码")));
+                }
+                buttons
+            }
             None => vec![],
         };
         rows.push(icon_row(if n.kind == WifiKind::Open { Glyph::Wifi } else { Glyph::Lock }, title(&n.ssid), Some(meta(line)), right));
@@ -6781,6 +6809,14 @@ mod tests {
         ves.wifi.current = Some(("Home".into(), "192.168.1.20".into()));
         ves.wifi.nearby = vec![crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, kind: WifiKind::Password }, crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -80, kind: WifiKind::Password }];
         cases.push(("pixel-en-wifi", ves.clone()));
+        // 存着口令的没连上：一行两个按钮，也得放得下。说明占第一页的一行，它在第二页。
+        ves.wifi.nearby[1] = crate::WifiNet { ssid: "Phone hotspot".into(), signal_dbm: -40, kind: WifiKind::Password };
+        ves.wifi.saved = vec!["Home".into(), "Phone hotspot".into()];
+        ves.wifi.failed = Some("Phone hotspot".into());
+        ves.wifi.note = "Could not connect to Phone hotspot. Is the password right? Back on Home.".into();
+        ves.list_scroll = 2;
+        cases.push(("pixel-en-wifi-failed", ves.clone()));
+        ves.list_scroll = 0;
         // app 页：一页两行，行右边是「开」「卸载」，底下「往下翻」。四样都得在屏里（11-19 真机上底下的按钮被切掉了）。
         ves.page = Page::Apps;
         ves.wifi = Default::default();
@@ -8796,6 +8832,8 @@ col = [
         v.wifi = crate::WifiView {
             current: Some(("Home".into(), "192.168.1.34".into())),
             nearby: vec![net("Home", -47, WifiKind::Password), net("Cafe-2F", -52, WifiKind::Account), net("Home Guest", -60, WifiKind::Open), net("楼下的网", -81, WifiKind::Password)],
+            saved: vec!["Home".into(), "楼下的网".into()],
+            failed: None,
             busy: None,
             scanning: false,
             note: String::new(),
@@ -8810,6 +8848,10 @@ col = [
         let mut vb = v.clone();
         vb.wifi.busy = Some("在连 Cafe-2F…".into());
         cases.push(("settings-wifi-busy", vb));
+        let mut vf = v.clone();
+        vf.wifi.note = "连不上 楼下的网。口令对吗？ 回到 Home 了。".into();
+        vf.wifi.failed = Some("楼下的网".into());
+        cases.push(("settings-wifi-failed", vf));
         let mut vs = v.clone();
         vs.wifi.scanning = true;
         cases.push(("settings-wifi-scanning", vs));
@@ -8949,6 +8991,49 @@ col = [
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "Home".into(), psk: "abc 1234".into() }));
         assert!(v.entry.is_none());
         assert_eq!(v.wifi.busy.as_deref(), Some("在连 Home…"));
+    }
+
+    /// 存着口令的 Wi‑Fi 点了就连，不出键盘。没连上才给「改密码」，点它出键盘。
+    #[test]
+    fn saved_wifi_joins_without_asking_again() {
+        let _theme = theme_lock();
+        use std::sync::Mutex;
+        let got: Arc<Mutex<Vec<WifiReq>>> = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        let mut v = View { wifi_req: Arc::new(move |r| g.lock().unwrap().push(r)), tab: Tab::Settings, page: Page::Wifi, ..Default::default() };
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        let net = |ssid: &str, kind| crate::WifiNet { ssid: ssid.into(), signal_dbm: -50, kind };
+        v.wifi.nearby = vec![net("Home", WifiKind::Password), net("Cafe", WifiKind::Password), net("Hotel", WifiKind::Open)];
+        // Hotel 以前要密码、存过：现在附近的是同名的、没有密码的，不拿存着的口令去连（ADR 0086）。
+        v.wifi.saved = vec!["Home".into(), "Hotel".into()];
+        let page = |v: &View| {
+            let built = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            let mut text = String::new();
+            all_text(&built.el, &mut text);
+            let retype: Vec<String> = built.actions.iter().filter_map(|(_, a)| if let Act::WifiRetype(s) = a { Some(s.clone()) } else { None }).collect();
+            (text, retype)
+        };
+        let (text, retype) = page(&v);
+        assert_eq!(text.matches("存了密码").count(), 1, "{text}");
+        assert!(retype.is_empty());
+        act(&mut v, Act::WifiPick("Home".into()), &Bus::new(), None);
+        assert!(v.entry.is_none(), "不出键盘");
+        assert_eq!(v.wifi.busy.as_deref(), Some("在连 Home…"));
+        assert_eq!(*got.lock().unwrap(), vec![WifiReq::JoinSaved { ssid: "Home".into() }]);
+        // 没连上：能改密码，也能用原来的再试。
+        (v.wifi.busy, v.wifi.failed) = (None, Some("Home".into()));
+        assert_eq!(page(&v).1, ["Home"]);
+        act(&mut v, Act::WifiRetype("Home".into()), &Bus::new(), None);
+        assert!(matches!(v.entry.as_ref().map(|e| &e.what), Some(EntryWhat::Wifi { ssid }) if ssid == "Home"));
+        // 没存过的照旧出键盘。
+        v.entry = None;
+        act(&mut v, Act::WifiPick("Cafe".into()), &Bus::new(), None);
+        assert!(v.entry.is_some());
+        assert_eq!(got.lock().unwrap().len(), 1);
+        v.entry = None;
+        act(&mut v, Act::WifiPick("Hotel".into()), &Bus::new(), None);
+        assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "Hotel".into(), psk: String::new() }));
     }
 
     /// 再扫的时候，上次扫到的网络照样有「连接」，点了就连，不等扫完。连着的时候没有。

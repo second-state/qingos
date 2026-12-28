@@ -12,26 +12,22 @@ use std::time::{Duration, Instant};
 ///
 /// 12-28 真机上（1.0.36，热点上连着 iPad）比过八种，各 5 次，40 次都没等到第 1 帧，删掉了：
 /// 不扫描马上重连、等 5 秒再连、重置网卡、换 MAC、不带 802.11n、发 EAPOL‑Start、RSN 能力位照热点写。
-/// 现在比的是加入请求：iPad 的能加入，和我们的差在下面几处。
+/// 同一天在 1.0.37 上比过七种加入请求，每次旁边都开着监听网卡，28 次全成功，分不出高下。
+/// 所以现在比监听网卡：不开、只开着、开着录。请求的改法只留全加上的那种，不开监听网卡。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Way {
-    /// 照平常的：扫描，再关联。
+    /// 照平常的：扫描，再关联。不开监听网卡。
     Plain,
-    /// 能力位加上频谱管理和无线测量。内核跟着带上发射功率（元素 33）和支持的信道（36）。
-    Caps,
-    /// 带上支持的操作类别（元素 59）。
-    Classes,
-    /// 监听间隔写 20，我们平常写 5。
-    Listen,
-    /// 速率里标出哪些是基本速率。
-    Basic,
-    /// 上面四样都加。
+    /// 旁边开着监听网卡，不多收，不录。
+    Awake,
+    /// 旁边开着监听网卡，什么都收，录下来。
+    Recorded,
+    /// 加入请求照 iPad 的加四样：频谱管理和无线测量（带出元素 33、36）、操作类别（59）、
+    /// 监听间隔 20、标出基本速率。不开监听网卡。
     All,
-    /// 发重新关联的请求，不发关联的。
-    Reassoc,
 }
 
-pub const WAYS: [Way; 7] = [Way::Plain, Way::Caps, Way::Classes, Way::Listen, Way::Basic, Way::All, Way::Reassoc];
+pub const WAYS: [Way; 4] = [Way::Plain, Way::Awake, Way::Recorded, Way::All];
 
 /// 内核的开关，在补丁 `image/board/rg34xxsp/linux-patches/0165` 里。别的板子没有。
 const KERNEL_BITS: &str = "/sys/module/mac80211/parameters/assoc_extra";
@@ -39,17 +35,16 @@ const KERNEL_BITS: &str = "/sys/module/mac80211/parameters/assoc_extra";
 impl Way {
     /// 内核的开关要开哪几位。
     fn kernel_bits(self) -> u32 {
-        match self {
-            Way::Caps => 1 | 2,
-            Way::Listen => 4,
-            Way::Basic => 8,
-            Way::All => 15,
-            Way::Plain | Way::Classes | Way::Reassoc => 0,
-        }
+        if self == Way::All { 15 } else { 0 }
     }
 
     fn ask(self) -> wifi::Ask {
-        wifi::Ask { classes: matches!(self, Way::Classes | Way::All), reassoc: self == Way::Reassoc }
+        let radio = match self {
+            Way::Plain | Way::All => wifi::Radio::Quiet,
+            Way::Awake => wifi::Radio::Awake,
+            Way::Recorded => wifi::Radio::Recorded,
+        };
+        wifi::Ask { classes: self == Way::All, reassoc: false, radio }
     }
 }
 
@@ -123,15 +118,15 @@ mod tests {
 
     #[test]
     fn summary_counts_each_way() {
-        let r = vec![(Way::Plain, Ok(30)), (Way::Caps, Err("no message 1".to_string())), (Way::Plain, Err("busy".into())), (Way::Caps, Err("no message 1".into()))];
-        assert_eq!(summary(&r), ["Plain: 1 of 2 joined; failed: 1 x busy", "Caps: 0 of 2 joined; failed: 2 x no message 1"]);
+        let r = vec![(Way::Plain, Ok(30)), (Way::All, Err("no message 1".to_string())), (Way::Plain, Err("busy".into())), (Way::All, Err("no message 1".into()))];
+        assert_eq!(summary(&r), ["Plain: 1 of 2 joined; failed: 1 x busy", "All: 0 of 2 joined; failed: 2 x no message 1"]);
     }
 
     #[test]
-    fn all_is_every_change_to_the_request() {
-        let each = [Way::Caps, Way::Listen, Way::Basic].iter().fold(0, |a, w| a | w.kernel_bits());
-        assert_eq!(Way::All.kernel_bits(), each);
-        assert!(Way::All.ask().classes);
-        assert_eq!(Way::Plain.kernel_bits(), 0);
+    fn only_all_changes_the_request() {
+        for w in WAYS {
+            assert_eq!((w.kernel_bits() != 0, w.ask().classes), (w == Way::All, w == Way::All), "{w:?}");
+        }
+        assert_eq!(Way::Plain.ask().radio, wifi::Radio::Quiet, "平常的一遍不开监听网卡");
     }
 }

@@ -27,6 +27,7 @@ pub mod nl80211;
 pub mod portal;
 pub mod web;
 pub mod probe;
+pub mod sniff;
 pub mod sntp;
 pub mod ws;
 #[cfg(target_os = "linux")]

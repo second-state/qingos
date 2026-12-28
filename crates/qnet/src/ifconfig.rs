@@ -13,7 +13,7 @@ pub fn first_interface() -> Result<String> {
         .context("no /sys/class/net")?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| n != "lo")
+        .filter(|n| n != "lo" && n != crate::sniff::NAME)
         // 无线网卡要先连热点才有用（wifi.rs）：这里只找有线的。
         .filter(|n| !std::path::Path::new(&format!("/sys/class/net/{n}/wireless")).exists())
         // 调试线的网卡（ADR 0055）只通到电脑，不经它上网。
@@ -36,20 +36,6 @@ pub fn hwaddr(ifname: &str) -> Result<[u8; 6]> {
         .collect::<Result<_, _>>()
         .context("bad MAC format")?;
     bytes.try_into().map_err(|_| anyhow!("bad MAC length"))
-}
-
-/// 换网卡的 MAC。网卡要先放下来。
-pub fn set_hwaddr(ifname: &str, mac: [u8; 6]) -> Result<()> {
-    let fd = control_socket()?;
-    let mut req = ifreq(ifname)?;
-    // SAFETY: 全零的 sockaddr 是合法值；下面逐字段填。
-    let mut sa: libc::sockaddr = unsafe { std::mem::zeroed() };
-    sa.sa_family = libc::ARPHRD_ETHER as libc::sa_family_t;
-    for (dst, src) in sa.sa_data.iter_mut().zip(mac) {
-        *dst = src as libc::c_char;
-    }
-    req.ifr_ifru.ifru_hwaddr = sa;
-    ioctl(&fd, libc::SIOCSIFHWADDR, &mut req as *mut _ as *mut _, "set the MAC address")
 }
 
 fn control_socket() -> Result<OwnedFd> {

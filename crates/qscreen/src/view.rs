@@ -6914,6 +6914,8 @@ mod tests {
         cases.push(("pixel-en-wifi-phone-failed", ves.clone()));
         ves.wifi.busy = Some("On the iPhone, open Settings > Personal Hotspot and stay there. Still trying…".into());
         cases.push(("pixel-en-wifi-phone", ves.clone()));
+        ves.wifi.busy = Some("Not connected. Going back to dragon…".into());
+        cases.push(("pixel-en-wifi-going-back", ves.clone()));
         ves.wifi.busy = None;
         // app 页：一页两行，行右边是「开」「卸载」，底下「往下翻」。四样都得在屏里（11-19 真机上底下的按钮被切掉了）。
         ves.page = Page::Apps;

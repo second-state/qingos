@@ -1787,8 +1787,8 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
             let going_back = |why: &str, old: &str| {
                 println!("[wifi] cannot connect to \"{ssid}\": {why}. Going back to \"{old}\"");
                 let en = h.en();
-                let failed = wifi::failed(&ssid, why, en);
-                h.update(|w| w.busy = Some(if en { format!("{failed} Going back to {old}…") } else { format!("{failed}正在连回 {old}…") }));
+                // 原因等连回来再说（下面的红字）：两句一起写，掌机的小屏放不下。
+                h.update(|w| w.busy = Some(if en { format!("Not connected. Going back to {old}…") } else { format!("没连上，正在连回 {old}…") }));
             };
             let ask_phone: qnet::AskPhone = {
                 let h = h.clone();

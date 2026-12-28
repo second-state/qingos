@@ -177,7 +177,7 @@ fn tell(bus: &Bus, ok: bool, text: String) {
 #[cfg(feature = "screen")]
 pub fn ask_phone(en: bool) -> &'static str {
     if en {
-        "On the iPhone, open Settings > Personal Hotspot and stay on that page. Still trying…"
+        "On the iPhone, open Settings > Personal Hotspot and stay there. Still trying…"
     } else {
         "在 iPhone 上打开「设置 > 个人热点」，停在那一页。正在接着试…"
     }
@@ -208,9 +208,10 @@ pub fn failed(ssid: &str, why: &str, en: bool) -> String {
         (format!("{ssid} did not answer. Try again."), format!("{ssid} 没有回应，再试一次。"))
     } else if has("this is an iPhone hotspot") {
         // iPhone 离开「个人热点」那一页一阵以后，不让普通的设备加入（qnet::wifi::PHONE_WAIT）。
+        // 不写热点的名字：后面还要接「回到某某了」，掌机的屏上只放得下两行，一行约 53 个字母。
         (
-            format!("The iPhone did not let this device join {ssid}. On the iPhone, open Settings > Personal Hotspot, stay on that page, then try again."),
-            format!("iPhone 没让这台设备加入 {ssid}。在 iPhone 上打开「设置 > 个人热点」，停在那一页，再试一次。"),
+            "Not connected. On the iPhone, stay in Settings > Personal Hotspot and try again.".to_string(),
+            "没连上。在 iPhone 上打开「设置 > 个人热点」，停在那一页，再试一次。".to_string(),
         )
     } else if has("timeout waiting for a handshake frame") || has("MIC of handshake message 3") {
         // 热点没发来握手的帧，或者只发了一次，或者它的第 3 帧对不上（它肯发，就是认了我们的口令）：看不出口令对不对，不怪口令（12-27 dragon：口令没错，屏上却让查口令）。
@@ -273,7 +274,7 @@ mod tests {
     fn failed_names_the_step_in_both_languages() {
         for (why, want, zh) in [
             ("the MIC of handshake message 3 does not match", "The password may be fine", "口令不一定错"),
-            ("this is an iPhone hotspot: timeout waiting for a handshake frame: the access point did not send message 1", "stay on that page", "停在那一页"),
+            ("this is an iPhone hotspot: timeout waiting for a handshake frame: the access point did not send message 1", "stay in Settings > Personal Hotspot", "停在那一页"),
             ("timeout waiting for a handshake frame", "The password may be fine", "口令不一定错"),
             ("timeout waiting for a handshake frame: the access point did not send message 1", "The password may be fine", "口令不一定错"),
             ("the access point did not accept handshake message 2 (3 times): probably a wrong password", "Is the password right?", "口令对吗"),

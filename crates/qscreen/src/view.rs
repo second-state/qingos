@@ -4622,12 +4622,20 @@ fn join_wifi(v: &mut View, ssid: String, psk: String) {
 /// 页上写在连这个 Wi‑Fi。
 fn start_join(v: &mut View, ssid: &str) {
     v.wifi.busy = Some(joining(ssid));
+    wifi_top(v);
     // 正在扫的那一遍不要了：运行时停掉它（WifiReq::Join），结果也不收。
     v.wifi.scanning = false;
     v.wifi.note.clear();
     // 网卡马上离开原来那个网：勾和「网页登录」这就摘掉，不然点了没有用。
     (v.wifi.current, v.wifi.login, v.wifi.unsure) = (None, false, false);
     (v.wifi.ask, v.wifi.ask_later) = (None, false);
+}
+
+/// 回到 Wi‑Fi 页的第一页：正在做什么、没连上的原因都写在那里。一页只放得下两三行的屏上，人多半是在第二页点的「连接」。
+pub(crate) fn wifi_top(v: &mut View) {
+    if v.tab == Tab::Settings && v.page == Page::Wifi && v.entry.is_none() {
+        (v.list_scroll, v.focus) = (0, None);
+    }
 }
 
 /// 设置「Wi‑Fi」：正在做什么、连着哪个，下面是附近的网络，信号强的在前。点「连接」输口令；存着口令的直接连。
@@ -6819,6 +6827,12 @@ mod tests {
         ves.list_scroll = 2;
         cases.push(("pixel-en-wifi-failed", ves.clone()));
         ves.list_scroll = 0;
+        // iPhone 不放行：请人动手机的话、没连上的话都长，得放得下。字和 qdevice 的 wifi.rs 一样。
+        ves.wifi.note = "Not connected. On the iPhone, stay in Settings > Personal Hotspot and try again. Back on dragon.".into();
+        cases.push(("pixel-en-wifi-phone-failed", ves.clone()));
+        ves.wifi.busy = Some("On the iPhone, open Settings > Personal Hotspot and stay there. Still trying…".into());
+        cases.push(("pixel-en-wifi-phone", ves.clone()));
+        ves.wifi.busy = None;
         // app 页：一页两行，行右边是「开」「卸载」，底下「往下翻」。四样都得在屏里（11-19 真机上底下的按钮被切掉了）。
         ves.page = Page::Apps;
         ves.wifi = Default::default();
@@ -9036,6 +9050,36 @@ col = [
         v.entry = None;
         act(&mut v, Act::WifiPick("Hotel".into()), &Bus::new(), None);
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "Hotel".into(), psk: String::new() }));
+    }
+
+    /// 在第二页点「连接」：回到第一页，在连什么、没连上的原因都写在那里。等的时候又翻走了，话变了也回来；没在连时不动。
+    #[test]
+    fn joining_wifi_goes_back_to_the_first_page() {
+        let _theme = theme_lock();
+        let net = |ssid: &str| crate::WifiNet { ssid: ssid.into(), signal_dbm: -50, kind: WifiKind::Password };
+        let mut v = View { tab: Tab::Settings, page: Page::Wifi, list_scroll: 2, focus: Some(1), ..Default::default() };
+        v.wifi.nearby = ["A", "B", "Phone"].map(net).to_vec();
+        v.wifi.saved = vec!["Phone".into()];
+        act(&mut v, Act::WifiPick("Phone".into()), &Bus::new(), None);
+        assert_eq!((v.list_scroll, v.focus), (0, None), "存着口令的");
+        // 输口令的：键盘收起以后也在第一页。
+        v.wifi = crate::WifiView { nearby: v.wifi.nearby, ..Default::default() };
+        v.list_scroll = 2;
+        act(&mut v, Act::WifiPick("Phone".into()), &Bus::new(), None);
+        "abcd1234".chars().for_each(|c| act(&mut v, Act::Type(Key::Char(c)), &Bus::new(), None));
+        act(&mut v, Act::EntryDone, &Bus::new(), None);
+        assert!(v.entry.is_none() && v.wifi.busy.is_some());
+        assert_eq!(v.list_scroll, 0, "输完口令的");
+
+        let h = crate::WifiHandle { view: Arc::new(std::sync::Mutex::new(v)) };
+        let page = |to: usize| std::mem::replace(&mut h.view.lock().unwrap().list_scroll, to);
+        page(2);
+        h.update(|w| w.busy = Some("请人动手机".into()));
+        assert_eq!(page(2), 0, "话变了");
+        h.update(|w| (w.busy, w.note) = (None, "没连上".into()));
+        assert_eq!(page(2), 0, "报结果");
+        h.update(|w| w.nearby.clear());
+        assert_eq!(page(0), 2, "没在连：扫完了不动人翻到的那页");
     }
 
     /// 再扫的时候，上次扫到的网络照样有「连接」，点了就连，不等扫完。连着的时候没有。

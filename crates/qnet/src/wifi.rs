@@ -801,7 +801,7 @@ pub mod nl {
             Ok(())
         }
 
-        pub fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32, ask: super::Ask) -> Result<()> {
+        pub(crate) fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32, ask: super::Ask) -> Result<()> {
             let mut rsn = RSN_IE;
             let caps = rsn.len() - 2;
             rsn[caps..].copy_from_slice(&ask.rsn_caps.to_le_bytes());

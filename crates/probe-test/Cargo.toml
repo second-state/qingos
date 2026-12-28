@@ -3,6 +3,7 @@ name = "probe-test"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "探本网段的测试 app：调探本网段和看 Wi‑Fi、测网速的宿主函数，把事件记下来（docs/adr/0064、0078）"
 
 [lib]

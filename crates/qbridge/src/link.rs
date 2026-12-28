@@ -33,11 +33,11 @@ pub fn open(path: &str, baud: u32) -> Result<(UnboundedSender<Frame>, UnboundedR
             async move { Ok(tokio::net::UnixStream::connect(&p).await?.into_split()) }
         }));
     } else {
-        let (r, w) = crate::serial::open(path, baud).with_context(|| format!("打不开串口 {path}"))?;
+        let (r, w) = crate::serial::open(path, baud).with_context(|| format!("cannot open serial port {path}"))?;
         tokio::spawn(async move {
             let mut out_rx = out_rx;
             serve(r, w, &mut out_rx, &in_tx).await;
-            eprintln!("[线] {tag}：串口断了");
+            eprintln!("[link] {tag}: serial port disconnected");
         });
     }
     Ok((out_tx, in_rx))
@@ -59,13 +59,13 @@ where
     loop {
         match connect().await {
             Ok((r, w)) => {
-                eprintln!("[线] {tag}：连上了");
+                eprintln!("[link] {tag}: connected");
                 said = false;
                 serve(r, w, &mut out_rx, &in_tx).await;
-                eprintln!("[线] {tag}：断了，每秒重连");
+                eprintln!("[link] {tag}: disconnected, connecting again every second");
             }
             Err(e) if !said => {
-                eprintln!("[线] {tag}：连不上（{e}），每秒重连");
+                eprintln!("[link] {tag}: cannot connect ({e}), trying again every second");
                 said = true;
             }
             Err(_) => {}

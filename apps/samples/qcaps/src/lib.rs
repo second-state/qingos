@@ -48,7 +48,7 @@ pub fn add(app: &mut App, name: &str) -> bool {
 qapp::main!(|app| {
     let name = host::name();
     if !add(app, &name) {
-        host::log(&format!("不认识的样板 {name}，能装的：{}", NAMES.join("、")));
+        host::log(&format!("unknown sample {name}, available: {}", NAMES.join(", ")));
     }
 });
 

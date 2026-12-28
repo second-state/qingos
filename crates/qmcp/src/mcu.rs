@@ -32,7 +32,7 @@ pub fn arrived(payload: Vec<u8>) {
 pub(crate) fn claim(app: &str) -> Result<(), String> {
     let mut o = OWNER.lock().unwrap();
     match o.as_deref() {
-        Some(other) if other != app => Err(format!("MCU 已经归 {other} 了：一台设备只给一个 app")),
+        Some(other) if other != app => Err(format!("the MCU already belongs to {other}: only one app on a device can have it")),
         _ => {
             *o = Some(app.to_string());
             IN.lock().unwrap().clear();

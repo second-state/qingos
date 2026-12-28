@@ -12,7 +12,7 @@
 ## 口令
 
 - 每个请求带头 `X-Qing-Code: <控制台口令>`。口令是人在配网页上设的 4 到 8 位数字，和控制台网页的一样。
-- 口令错了回 401。连着错几次会锁一会儿，锁着时对的也不认。
+- 口令错了回 401。同一个地址连着错几次会锁一会儿，锁着时对的也不认；别的地址不受影响（ADR 0080）。
 - 手机端存口令，不写进日志。
 
 ## 接口
@@ -28,7 +28,7 @@
 | `POST /api/resume` | 继续（body 是 `{}`） |
 | `GET /api/events` | 事件流（`text/event-stream`）：`{"t":"halt"}`、`{"t":"resume"}` 这些 |
 | `GET /api/state` | 设备现在怎么样。手机设置页的「系统」看 `device`（名字）、`version`（QingOS 的版本：版本号、那次提交的日期和短散列，比如 `0.1.0（2026-11-07 e8c12ca）`；带「改过」是工作区有没提交的改动）、`net`（网络）、`uptime_secs`（开了多久）、`slot`（系统在启动分区的哪个槽，a 或 b）。「部件」里系统那几张看 `sound_card`（声卡：`running` 音频进程在不在跑，`mic`、`speaker` 各是 `{"open","why"}`，没配是 `null`）和 `signal_dbm`（Wi‑Fi 信号，没连 Wi‑Fi 是 `null`） |
-| `POST /api/ota` | 升级：`{"url":"…"}`，网址下面是 `scripts/ota-pack.sh` 出的包。要下几十 MB，做完才回（几分钟）：`{"ok":true,"message","slot"}` 或 `{"ok":false,"error"}`。写进另一个槽，重启后用新的；新的起不来自己退回 |
+| `POST /api/ota` | 升级：`{"url":"…"}`，网址下面是 `scripts/ota-pack.sh` 出的包。要下几十 MB，做完才回（几分钟）：`{"ok":true,"message","slot"}` 或 `{"ok":false,"error"}`。写进另一个槽，重启后用新的；新的起不来自己退回。包要带签过的 `VERSION`；不在开发者模式下只装比镜像的 `[update] version` 新的，镜像没写版本的不装（ADR 0080 第 5 条） |
 | `POST /api/reboot` | 重启设备（body 是 `{}`）。回了 `{"ok":true}` 就开始重启，连不上一会儿 |
 | `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端的设置页看它；开车那页一秒看一次 `watch.body.phase`，是 `Stuck`（爬不起来，等人扶）就提示 |
 | `GET /api/setup`、`POST /api/setup` | 只在热点上：附近的 Wi‑Fi；交上 `{"ssid","psk","code"}` 去连家里的网（code 是新设的控制台口令） |

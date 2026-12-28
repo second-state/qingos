@@ -17,3 +17,14 @@
 // 不要在这里用 gpio-hog 钉 PI16（原厂 usb_drv_vbus_gpio）：钉成低以后，真机上十字键、A B X Y、菜单键全不管用，只有摇杆能用。
 // 试过两次：1.0.12（PI16 低加 PH12 高）和 1.0.14（只有 PI16 低）都这样，1.0.13 去掉就好（2026-11-23）。原因没查清。
 // 背景：原厂系统管着 PI16，高 = 掌机往外供 5 V，充电头和电源芯片断开。Knulli 在 RG35XX SP 上靠拉低它修好了充电（knulli-cfw/knulli-linux#112）。
+
+// CPU 降频（2026-12-14，kernel.config 开了驱动）：最高还是以前的 1008 MHz，闲的时候降到 480 MHz、0.9 V。
+// 表里更高的几档去掉：先只省电，不多用电。玩游戏不够快时再放开，放开要在真机上量温度和耗电。
+&cpu_opp_table {
+	/delete-node/ opp-1032000000;
+	/delete-node/ opp-1104000000;
+	/delete-node/ opp-1200000000;
+	/delete-node/ opp-1320000000;
+	/delete-node/ opp-1416000000;
+	/delete-node/ opp-1512000000;
+};

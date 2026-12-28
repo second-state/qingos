@@ -1,0 +1,24 @@
+name: Feature request
+description: Something that QingOS does not do now.
+labels: [needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        You can write in English or Chinese.
+        The decisions are in docs/adr/. The name of each file is its conclusion. Look there first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What a person, an app or a product cannot do now.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+  - type: textarea
+    id: other
+    attributes:
+      label: Other ways that you considered

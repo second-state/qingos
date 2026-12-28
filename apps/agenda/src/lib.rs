@@ -81,7 +81,7 @@ fn refresh_calendar(force: bool) -> Result<Vec<ics::Event>> {
     let events = ics::parse(&text, host::local_now());
     // 对不上的时候好查：拿到多大的日历、里面几条 VEVENT、几条带重复、展开后眼前两个月有几次。
     host::log(&format!(
-        "日历 {} 字节，{} 条安排（{} 条重复），往后两个月里 {} 次",
+        "calendar: {} bytes, {} events ({} repeat), {} times in the next two months",
         text.len(),
         text.matches("BEGIN:VEVENT").count(),
         text.matches("\nRRULE").count(),

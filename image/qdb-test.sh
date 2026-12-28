@@ -6,7 +6,7 @@
 #
 #   ARCH=riscv64 image/qdb-test.sh                       # 镜像在 image/out/musepipro；纯模拟，慢
 #   QING_OUT=<产品仓库>/out/image-musepipro ARCH=riscv64 image/qdb-test.sh   # 路径太深时给一个短路径的软链接
-#   image/qdb-test.sh                                    # arm64，镜像在 image/out/unoq
+#   image/qdb-test.sh                                    # arm64，镜像在 image/out/unoq。要带工具盘：PRODUCT=workspace ARCH=arm64 image/docker/build.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
@@ -35,7 +35,10 @@ clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | tr -d '\r'; }
 # QEMU 自己退了就不等了（常见的原因：输出目录的路径太长，UNIX socket 超过 104 字节。用短路径的软链接当 QING_OUT）。
 wait_for() { for _ in $(seq $(($2 * SLOW))); do clean | grep -q -- "$1" && return 0; kill -0 "$Q" 2>/dev/null || return 1; sleep 1; done; return 1; }
 state() {  # 新的状态盘，里面放一份 Wi‑Fi 的口令（qdb.run 不该读得到）和一个普通文件
-  local d; d=$(mktemp -d); printf '%s\n' "$KEY" > "$d/wifi.key"; printf 'plain-file\n' > "$d/plain.txt"; chmod 600 "$d/wifi.key" "$d/plain.txt"
+  local d; d=$(mktemp -d); printf '%s\n' "$KEY" > "$d/wifi.key"; printf 'plain-file\n' > "$d/plain.txt"
+  # 连上过的网：开机时加密（ADR 0083）。遮口令时从这份里读，和真设备一样。
+  printf '[["qing-test","%s"]]' "$KEY" > "$d/wifi-known.json"
+  chmod 600 "$d/wifi.key" "$d/wifi-known.json" "$d/plain.txt"
   rm -f "$STATE"; truncate -s 300M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$d" "$STATE"; rm -rf "$d"
 }
 boot() {  # 开一次机，等到能说话。$1 是给 run.sh 的环境变量
@@ -43,8 +46,8 @@ boot() {  # 开一次机，等到能说话。$1 是给 run.sh 的环境变量
   rm -f "$FIFO"; mkfifo "$FIFO"
   ( env $1 QING_STATE=$STATE QING_CONSOLE_PORT=$CPORT QING_MONITOR="$W/mon.sock" QING_QMP="$W/qmp.sock" ARCH=$ARCH image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
   exec 3>"$FIFO"
-  wait_for "它在等你说话" 150 || return 1
-  CODE=; CODE=$(clean | grep -ao '口令 [0-9]\{4,8\}' | head -1 | cut -d' ' -f2)
+  wait_for "type a sentence" 150 || return 1
+  CODE=; CODE=$(clean | grep -ao 'password [0-9]\{4,8\}' | head -1 | cut -d' ' -f2)
   [ -n "$CODE" ]
 }
 halt() { printf '/quit\n' >&3; sleep 3; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-; }
@@ -64,7 +67,7 @@ check "开机（开发者模式）" boot QING_DEV=1
 check "列得出工具" test "$(rpc tools/list '{}')" = 200
 for t in qdb.log qdb.snapshot qdb.reboot qdb.push qdb.run; do check "  有 $t" reply_has "\"$t\""; done
 rpc tools/call '{"name":"qdb.log","arguments":{"which":"boot","lines":50}}' >/dev/null
-check "qdb.log 读得到开机的日志" reply_has "运行时"
+check "qdb.log 读得到开机的日志" reply_has "== runtime =="
 out=$(run 'id -u; grep -E "CapEff|NoNewPrivs|Seccomp:" /proc/self/status')
 check "专用的普通用户，只有两个权能，过了 seccomp" test "$(echo "$out" | tr -s '\t\n' '  ')" = "1040 CapEff: 0000000400000004 NoNewPrivs: 1 Seccomp: 2 "
 out=$(run 'cat /var/qing/plain.txt; dmesg | wc -l; ls /sys/class/net | tr "\n" " "')

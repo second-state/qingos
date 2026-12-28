@@ -1,9 +1,10 @@
 //! Anthropic 后端：Messages API，带工具调用。
 
+use crate::said::{both, Explain};
 use super::{Message, Model, ModelReply};
 use crate::config::ModelCfg;
 use crate::types::{ToolCall, ToolSpec};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
@@ -61,7 +62,7 @@ impl Model for AnthropicModel {
             .json(&body)
             .send()
             .await
-            .context("连不上模型")?;
+            .said(|| both("cannot connect to the model", "连不上模型"))?;
         Ok(reply_of(&super::read_json(resp).await?))
     }
 
@@ -83,8 +84,8 @@ impl Model for AnthropicModel {
             .json(&body)
             .send()
             .await
-            .context("连不上看图后端")?;
-        reply_of(&super::read_json(resp).await?).text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).context("看图后端没回字")
+            .said(|| both("cannot connect to the vision backend", "连不上看图后端"))?;
+        reply_of(&super::read_json(resp).await?).text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).said(|| both("the vision backend returned no text", "看图后端没回字"))
     }
 
     /// 流式（`"stream": true`）：文字块的字一到就交出去；工具调用的参数是一段段 JSON，收齐了再解。
@@ -99,7 +100,7 @@ impl Model for AnthropicModel {
             .json(&body)
             .send()
             .await
-            .context("连不上模型")?;
+            .said(|| both("cannot connect to the model", "连不上模型"))?;
         let mut acc = Stream::default();
         if let Some(whole) = super::read_sse(resp, |ev| acc.feed(&ev, on_text)).await? {
             let r = reply_of(&whole);
@@ -197,7 +198,7 @@ impl Stream {
                 self.refused |= why == "refusal";
             }
             "message_stop" => self.stopped = true,
-            "error" => anyhow::bail!("模型流里报错：{}", ev["error"]["message"].as_str().unwrap_or("")),
+            "error" => anyhow::bail!(both(format!("error in the model stream: {}", ev["error"]["message"].as_str().unwrap_or("")), format!("模型流里报错：{}", ev["error"]["message"].as_str().unwrap_or("")))),
             _ => {}
         }
         Ok(())

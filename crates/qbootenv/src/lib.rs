@@ -37,9 +37,9 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::TooSmall(n) => write!(f, "环境文件只有 {n} 字节"),
-            Error::BadCrc => f.write_str("环境文件的 CRC 对不上"),
-            Error::TooBig => f.write_str("变量太多，环境文件装不下"),
+            Error::TooSmall(n) => write!(f, "the environment file has only {n} bytes"),
+            Error::BadCrc => f.write_str("the CRC of the environment file does not match"),
+            Error::TooBig => f.write_str("too many variables for the environment file"),
         }
     }
 }
@@ -104,6 +104,18 @@ impl Env {
         }
         self.set(&key, want);
         true
+    }
+
+    /// 这次开机不算（插充电线自己开的机，马上又关了）：把 `boot.scr` 减掉的一次加回去，最多到 [`TRIES`]。
+    /// 没变返回 false（不用写盘）。不用 [`Env::bless`]：还在试的新槽不能就这样记成好的。
+    pub fn give_back(&mut self, slot: &str) -> bool {
+        match self.left(slot) {
+            Some(n) if n < TRIES => {
+                self.set(&left_key(slot), (n + 1).to_string());
+                true
+            }
+            _ => false,
+        }
     }
 
     /// 新写好了一个槽：下次先试它，给它 [`TRIES`] 次，旧的排第二。
@@ -189,7 +201,7 @@ impl std::fmt::Display for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Store::File(p) => write!(f, "{}", p.display()),
-            Store::Raw(p) => write!(f, "{} 上的两份环境", p.display()),
+            Store::Raw(p) => write!(f, "the two environments on {}", p.display()),
         }
     }
 }
@@ -499,6 +511,33 @@ mod tests {
         vars.insert("BOOT_a_LEFT".to_string(), "2".to_string());
         vars.insert("BOOT_b_LEFT".to_string(), "3".to_string());
         Env { vars, size: 0x10000 }
+    }
+
+    #[test]
+    fn give_back_adds_one_try_up_to_the_limit() {
+        let mut env = sample();
+        assert!(env.give_back("a"));
+        assert_eq!(env.left("a"), Some(3));
+        assert!(!env.give_back("a"), "已经是 3 了");
+        assert!(!env.give_back("b"));
+        assert_eq!(env.left("b"), Some(3));
+        // 还在试的新槽：用掉两次剩 1，还回去是 2，不是 3。
+        env.set("BOOT_a_LEFT", "1");
+        assert!(env.give_back("a"));
+        assert_eq!(env.left("a"), Some(2));
+        // boot.scr 的 setexpr 写的是十六进制。
+        env.set("BOOT_a_LEFT", "0x0");
+        assert!(env.give_back("a"));
+        assert_eq!(env.left("a"), Some(1));
+    }
+
+    #[test]
+    fn give_back_leaves_an_env_without_the_counter_alone() {
+        let mut env = sample();
+        env.vars.remove("BOOT_a_LEFT");
+        let before = env.clone();
+        assert!(!env.give_back("a"));
+        assert_eq!(env, before);
     }
 
     #[test]

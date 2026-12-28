@@ -3,6 +3,7 @@ name = "full-block"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "整屏页的测试 app：整屏页上一个方块，十字键移动，按 A 响一声（docs/adr/0030）"
 
 [lib]

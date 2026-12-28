@@ -97,6 +97,8 @@ struct Args {
     call_fd: Option<i32>,
     /// 插话（ADR 0024）：说话时也听，消掉回声，人开口就停下来听。
     barge: bool,
+    /// 静音这么久就关掉播放端（ADR 0091）。没给是一直开着。
+    idle_close: Option<Duration>,
     /// 唤醒词（ADR 0071）：模型的目录、名字、模型认的写法、门限。
     wake_model: Option<PathBuf>,
     wake_word: String,
@@ -122,6 +124,7 @@ fn parse_args() -> Args {
         realtime: false,
         call_fd: None,
         barge: false,
+        idle_close: None,
         wake_model: None,
         wake_word: String::new(),
         wake_tokens: String::new(),
@@ -145,13 +148,14 @@ fn parse_args() -> Args {
             "--realtime" => a.realtime = true,
             "--call-fd" => a.call_fd = it.next().and_then(|v| v.parse().ok()),
             "--barge" => a.barge = true,
+            "--idle-close-secs" => a.idle_close = it.next().and_then(|v| v.parse().ok()).filter(|n| *n > 0).map(Duration::from_secs),
             "--wake-model" => a.wake_model = it.next().map(PathBuf::from),
             "--wake-word" => a.wake_word = it.next().unwrap_or_default(),
             "--wake-tokens" => a.wake_tokens = it.next().unwrap_or_default(),
             "--listen-sound" => a.listen_sound = it.next().map(PathBuf::from),
             "--wake-threshold" => a.wake_threshold = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.25),
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--silence-secs 秒] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge] [--wake-model DIR --wake-word 名字 --wake-tokens \"x iǎo n uò\" [--wake-threshold 0..1]] [--listen-sound FILE]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer name=value]... [--capture-mixer name=value]... [--threshold 0..1] [--gain-db dB] [--silence-secs secs] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge] [--wake-model DIR --wake-word word --wake-tokens \"x iǎo n uò\" [--wake-threshold 0..1]] [--listen-sound FILE]");
                 std::process::exit(0);
             }
             _ => {}
@@ -276,7 +280,7 @@ fn main() -> Result<()> {
         .out_dir
         .clone()
         .unwrap_or_else(|| std::env::temp_dir().join(format!("qaudio-{}", std::process::id())));
-    std::fs::create_dir_all(&out_dir).with_context(|| format!("建不了 {}", out_dir.display()))?;
+    std::fs::create_dir_all(&out_dir).with_context(|| format!("cannot create {}", out_dir.display()))?;
     let mut recorded = 0u32;
     // 给 app 录的那一段：编号和录音。
     let mut clip: Option<(u64, Clip)> = None;
@@ -312,7 +316,7 @@ fn main() -> Result<()> {
     let mut mic = match (&args.wav, args.capture.as_ref().or(args.alsa.as_ref())) {
         (Some(p), _) => Mic::File {
             samples: wav::read(p, SAMPLE_RATE)
-                .with_context(|| format!("读不了 {}", p.display()))?,
+                .with_context(|| format!("cannot read {}", p.display()))?,
             pos: 0,
             t0: Instant::now(),
             realtime: args.realtime,
@@ -324,7 +328,7 @@ fn main() -> Result<()> {
     // 音箱。开了插话，喇叭放的声音同样交一份给回声消除。
     let far = args.barge.then(Far::default);
     let speaker = match &args.alsa {
-        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume), line.clone(), far.clone(), game.clone()),
+        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume), line.clone(), far.clone(), game.clone(), args.idle_close),
         None => Speaker::None,
     };
     let mut barge = far.map(|f| Barge::new(f, threshold));
@@ -363,7 +367,7 @@ fn main() -> Result<()> {
                         Some(p) => match wav::read(p, SAMPLE_RATE) {
                             Ok(s) => Some(s),
                             Err(e) => {
-                                emit(json!({ "event": "error", "what": format!("读不了 {p}：{e}") }));
+                                emit(json!({ "event": "error", "what": format!("cannot read {p}: {e}") }));
                                 None
                             }
                         },
@@ -385,7 +389,7 @@ fn main() -> Result<()> {
                     }
                     match (wav::read(p, SAMPLE_RATE), &speaker) {
                         (Ok(samples), Speaker::Alsa { .. }) => speaker.send(samples),
-                        (Err(e), _) => emit(json!({ "event": "error", "what": format!("读不了 {p}：{e}") })),
+                        (Err(e), _) => emit(json!({ "event": "error", "what": format!("cannot read {p}: {e}") })),
                         _ => {}
                     }
                 }
@@ -397,7 +401,7 @@ fn main() -> Result<()> {
                     }
                 }
                 // 认命令词的芯片还没接上（ADR 0024）：先只记下有几个。
-                Some("words") => eprintln!("[audio] 命令词表 {} 个，还没有认命令词的芯片", cmd["list"].as_array().map_or(0, |l| l.len())),
+                Some("words") => eprintln!("[audio] {} command words, but no chip that recognizes them yet", cmd["list"].as_array().map_or(0, |l| l.len())),
                 // 通话时说话键不管用：不然对方的话被大脑听去。
                 Some("wake" | "done") if call.is_some() => {}
                 Some("wake") => {
@@ -465,11 +469,11 @@ fn main() -> Result<()> {
                 Some("record") => {
                     let id = cmd["id"].as_u64().unwrap_or(0);
                     if clip.is_some() {
-                        emit(json!({ "event": "clip", "id": id, "error": "已经有一段在录" }));
+                        emit(json!({ "event": "clip", "id": id, "error": "a recording is already running" }));
                     } else if call.is_some() {
-                        emit(json!({ "event": "clip", "id": id, "error": "在通话" }));
+                        emit(json!({ "event": "clip", "id": id, "error": "a call is active" }));
                     } else if matches!(mic, Mic::None) {
-                        emit(json!({ "event": "clip", "id": id, "error": "没有麦克风" }));
+                        emit(json!({ "event": "clip", "id": id, "error": "no microphone" }));
                     } else {
                         // 大脑在听：不听了，录了一半的不要。运行时收到 sleep 把灯和状态放回去。
                         if ear.is_listening() {
@@ -489,13 +493,13 @@ fn main() -> Result<()> {
                 Some("call") => {
                     let id = cmd["id"].as_u64().unwrap_or(0);
                     let why = if call.is_some() {
-                        Some("已经在通话")
+                        Some("a call is already active")
                     } else if clip.is_some() {
-                        Some("在录一段话")
+                        Some("an app is recording")
                     } else if args.call_fd.is_none() {
-                        Some("没有传声音的通道")
+                        Some("no channel to carry the sound")
                     } else if matches!(mic, Mic::None) {
-                        Some("没有麦克风")
+                        Some("no microphone")
                     } else {
                         None
                     };
@@ -526,7 +530,7 @@ fn main() -> Result<()> {
                         let path = out_dir.join(format!("call-{calls:03}-heard.wav"));
                         match wav::write(&path, &far, SAMPLE_RATE) {
                             Ok(()) => ev["heard"] = json!(path),
-                            Err(e) => emit(json!({ "event": "error", "what": format!("存不了对方的声音：{e:#}") })),
+                            Err(e) => emit(json!({ "event": "error", "what": format!("cannot save the sound of the other side: {e:#}") })),
                         }
                     }
                     emit(ev);
@@ -547,7 +551,7 @@ fn main() -> Result<()> {
                 if !sp.on || ear.is_listening() || clip.is_some() || call.is_some() {
                     continue;
                 }
-                eprintln!("[audio] 认到唤醒词「{word}」");
+                eprintln!("[audio] heard the wake word \"{word}\"");
                 emit(json!({ "event": "wake", "word": word }));
                 speaker.hush();
                 speaker.send(listen.clone());
@@ -721,11 +725,11 @@ impl Spotting {
             let mut s = match spotter {
                 Ok(s) => s,
                 Err(e) => {
-                    emit(json!({ "event": "error", "what": format!("唤醒词的模型载不了（{}）：{e:#}", dir.display()) }));
+                    emit(json!({ "event": "error", "what": format!("cannot load the wake word model ({}): {e:#}", dir.display()) }));
                     return;
                 }
             };
-            eprintln!("[audio] 唤醒词「{}」的模型载好了，用了 {} ms", word.name, t0.elapsed().as_millis());
+            eprintln!("[audio] loaded the model for wake word \"{}\" in {} ms", word.name, t0.elapsed().as_millis());
             for m in rx {
                 let Some(samples) = m else {
                     s.reset();
@@ -739,7 +743,7 @@ impl Spotting {
                     }
                     Ok(None) => {}
                     Err(e) => {
-                        emit(json!({ "event": "error", "what": format!("认唤醒词出错：{e:#}") }));
+                        emit(json!({ "event": "error", "what": format!("wake word recognition failed: {e:#}") }));
                         s.reset();
                     }
                 }
@@ -811,7 +815,7 @@ fn read_frames(fd: i32, line: Line, game: Game) {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
-                emit(json!({ "event": "error", "what": format!("通话的通道读不了：{}", std::io::Error::last_os_error()) }));
+                emit(json!({ "event": "error", "what": format!("cannot read the call channel: {}", std::io::Error::last_os_error()) }));
                 return;
             }
             let n = n as usize;
@@ -863,6 +867,8 @@ const CAPTURE_TRIES: &[(u32, u32)] = &[
     (48_000, 6),
     (48_000, 8),
 ];
+/// 播放端关着时多久看一次有没有游戏、通话的声音。
+const REST_LOOK: Duration = Duration::from_millis(50);
 /// 播放按这个顺序试。
 const PLAYBACK_TRIES: &[(u32, u32)] = &[
     (48_000, 2),
@@ -883,19 +889,19 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
         match Pcm::open(card, dev, dir, rate, ch) {
             Ok(p) => {
                 eprintln!(
-                    "[audio] {} 用 {rate} Hz × {ch} 声道",
+                    "[audio] {} uses {rate} Hz × {ch} channels",
                     if dir == Direction::Capture {
-                        "采集"
+                        "capture"
                     } else {
-                        "播放"
+                        "playback"
                     }
                 );
                 return Ok(p);
             }
-            Err(e) => why.push(format!("{rate}×{ch}：{e}")),
+            Err(e) => why.push(format!("{rate}×{ch}: {e}")),
         }
     }
-    anyhow::bail!("声卡没有一种能用的参数：{}", why.join("；"))
+    anyhow::bail!("the sound card has no usable parameters: {}", why.join("; "))
 }
 
 /// 采集线程：20 ms 一块，转成 16 kHz 单声道 f32。板载声卡和播放一样要等：adsp 起来、播放线程设好混音器（录音通路也在里面）才开得了。
@@ -905,7 +911,7 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
 fn open_capture(spec: String, tune: Arc<CaptureTune>, channel: Option<usize>) -> mpsc::Receiver<Vec<f32>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut watch = Watch::new("麦克风", Instant::now() + BOOT_GRACE);
+        let mut watch = Watch::new("microphone", Instant::now() + BOOT_GRACE);
         // 上次设好的（卡号、值）：一样就不再写日志。插上那会儿开不了时两秒试一次，不该每次都写。
         let mut last_set: Option<(u32, Vec<String>)> = None;
         let mut set_capture = |card: u32| {
@@ -920,7 +926,7 @@ fn open_capture(spec: String, tune: Arc<CaptureTune>, channel: Option<usize>) ->
             let mut pcm = loop {
                 // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
                 let opened = alsa::parse_spec(&spec, Direction::Capture)
-                    .context("没有采集设备")
+                    .context("no capture device")
                     .and_then(|(card, dev)| {
                         // 先设再开：内核认 USB 声卡时试音量，可能把卡留在最小（AB13X 就是），一开录就要是设好的音量。
                         set_capture(card);
@@ -948,7 +954,7 @@ fn open_capture(spec: String, tune: Arc<CaptureTune>, channel: Option<usize>) ->
                 let n = match pcm.read(&mut buf) {
                     Ok(n) => n,
                     Err(e) => {
-                        emit(json!({ "event": "error", "what": format!("麦克风读不了：{e:#}，两秒后重开") }));
+                        emit(json!({ "event": "error", "what": format!("cannot read the microphone: {e:#}. Opening it again in 2 s") }));
                         break;
                     }
                 };
@@ -1028,7 +1034,7 @@ impl Watch {
     fn tell(&mut self, open: bool, why: &str) {
         if self.open != Some(open) {
             self.open = Some(open);
-            let which = if self.what == "麦克风" { "mic" } else { "speaker" };
+            let which = if self.what == "microphone" { "mic" } else { "speaker" };
             emit(json!({ "event": "device", "which": which, "open": open, "why": why }));
         }
     }
@@ -1045,13 +1051,13 @@ impl Watch {
             return None;
         }
         self.told = true;
-        Some(format!("{}打不开：{e:#}，插上就开", self.what))
+        Some(format!("cannot open the {}: {e:#}. It opens when you plug it in", self.what))
     }
 
     /// 开上了。说过打不开或者断过，就给出要说的话。
     fn opened(&mut self) -> Option<String> {
         self.tell(true, "");
-        let say = (self.told || self.lost).then(|| format!("{}开了", self.what));
+        let say = (self.told || self.lost).then(|| format!("{} open", self.what));
         self.told = false;
         self.lost = false;
         say
@@ -1059,7 +1065,7 @@ impl Watch {
 
     /// 开着的断了（拔了，或者读写出错）。再打不开马上说。
     fn lost(&mut self, now: Instant) {
-        self.tell(false, "断了");
+        self.tell(false, "disconnected");
         self.lost = true;
         self.quiet_until = now;
     }
@@ -1075,15 +1081,15 @@ fn listen_sound_or_tone(path: Option<&std::path::Path>) -> Vec<f32> {
     let Some(p) = path else { return listen_tone() };
     match wav::read(p, SAMPLE_RATE) {
         Ok(s) if !s.is_empty() && s.len() <= LISTEN_SOUND_MAX => {
-            eprintln!("[audio] 开始听的声音换成 app 交的（{:.2} 秒）", s.len() as f32 / SAMPLE_RATE as f32);
+            eprintln!("[audio] the app supplied the listen sound ({:.2} s)", s.len() as f32 / SAMPLE_RATE as f32);
             s
         }
         Ok(s) => {
-            emit(json!({ "event": "error", "what": format!("开始听的声音要 0 到 1.5 秒，这段 {:.2} 秒，用叮", s.len() as f32 / SAMPLE_RATE as f32) }));
+            emit(json!({ "event": "error", "what": format!("the listen sound must be 0 to 1.5 s, this one is {:.2} s. Using the default", s.len() as f32 / SAMPLE_RATE as f32) }));
             listen_tone()
         }
         Err(e) => {
-            emit(json!({ "event": "error", "what": format!("开始听的声音读不了（{}）：{e:#}，用叮", p.display()) }));
+            emit(json!({ "event": "error", "what": format!("cannot read the listen sound ({}): {e:#}. Using the default", p.display()) }));
             listen_tone()
         }
     }
@@ -1109,31 +1115,35 @@ fn tick_tone() -> Vec<f32> {
     tone(0.05)
 }
 
-fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: Option<Far>, game: Game) -> Speaker {
+fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: Option<Far>, game: Game, idle_close: Option<Duration>) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32, u64)>();
     let cut = Arc::new(AtomicU64::new(0));
     let busy = Arc::new(AtomicBool::new(false));
     let followed = Arc::new(AtomicU8::new(0));
     let gain = Arc::new(AtomicU32::new(gain.to_bits()));
     let (cut2, busy2, followed2, gain2) = (cut.clone(), busy.clone(), followed.clone(), gain.clone());
+    // 回声消除要喇叭和参考一直对得上：开着插话时不关。
+    let idle_close = idle_close.filter(|_| far.is_none());
     std::thread::spawn(move || {
-        let mut watch = Watch::new("音箱", Instant::now() + BOOT_GRACE);
+        // 上一次是没声音自己关的：再开时不再打一遍控件。
+        let mut rested = false;
+        let mut watch = Watch::new("speaker", Instant::now() + BOOT_GRACE);
         let mut queue: std::collections::VecDeque<(Vec<f32>, u32, u64)> =
             std::collections::VecDeque::new();
         loop {
             // 每次开都重设混音器：USB 声卡拔了再插，控件回到出厂的值。
             let mut mixed = false;
             let mut pcm = loop {
-                let opened = alsa::parse_spec(&spec, Direction::Playback).context("没有播放设备").and_then(|(card, dev)| {
+                let opened = alsa::parse_spec(&spec, Direction::Playback).context("no playback device").and_then(|(card, dev)| {
                     // 通路要先接上再开：板载声卡没接通路时开播放端会失败（no backend DAIs enabled）。
                     if !mixed {
                         if !mixer.is_empty() && !alsa::mixer_ready(card) {
-                            anyhow::bail!("声卡 {card} 的混音器还打不开");
+                            anyhow::bail!("cannot open the mixer of sound card {card} yet");
                         }
                         set_mixer(card, &mixer);
                         mixed = true;
                         // 控件和现在的值打一份：USB 声卡没声音时看音量是不是最低、是不是静音。控件太多的（板载声卡）不列。
-                        if let Ok(list) = alsa::mixer_list(card, 32) {
+                        if let Some(list) = (!rested).then(|| alsa::mixer_list(card, 32).ok()).flatten() {
                             emit(json!({ "event": "mixer", "card": card, "controls": list }));
                         }
                     }
@@ -1166,6 +1176,9 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                 emit(json!({ "event": "error", "what": what }));
             }
             // 流一直开着：没话说就灌静音。不停不启，就没有欠载和重启的事。写不进去（拔了）就关掉重开。
+            // 写了 `idle_close` 的机型：静音够久就关掉，codec 和功放跟着断电（ADR 0091）。
+            let mut quiet_since = Instant::now();
+            rested = false;
             let ch = pcm.channels as usize;
             let step = pcm.period_frames as usize;
             let silence = vec![0i16; step * ch];
@@ -1185,6 +1198,12 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                     if let Some((secs, t0, cut)) = run.take() {
                         emit(json!({ "event": "level", "v": 0.0 }));
                         emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }));
+                    }
+                    if lock(&line).is_some() || !lock(&game).is_empty() {
+                        quiet_since = Instant::now();
+                    } else if idle_close.is_some_and(|d| quiet_since.elapsed() >= d) {
+                        rested = true;
+                        break 'play;
                     }
                     // 在通话：放对方的一帧（20 ms），写满了会等，放的速度由声卡定。没在通话就灌静音。
                     let call_far = lock(&line).as_mut().map(|c| c.next_far());
@@ -1221,7 +1240,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                         }
                     };
                     if let Err(e) = written {
-                        emit(json!({ "event": "error", "what": format!("音箱写不了：{e:#}，两秒后重开") }));
+                        emit(json!({ "event": "error", "what": format!("cannot write to the speaker: {e:#}. Opening it again in 2 s") }));
                         break 'play;
                     }
                     continue;
@@ -1269,7 +1288,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                         far.push(&at16[a..b].iter().map(|s| s * g).collect::<Vec<_>>());
                     }
                     if let Err(e) = pcm.write(&buf) {
-                        emit(json!({ "event": "error", "what": format!("播放失败：{e:#}，两秒后重开") }));
+                        emit(json!({ "event": "error", "what": format!("playback failed: {e:#}. Opening it again in 2 s") }));
                         broken = true;
                         break;
                     }
@@ -1279,6 +1298,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                     r.2 |= cut || broken;
                 }
                 busy2.store(false, Ordering::Relaxed);
+                quiet_since = Instant::now();
                 if broken {
                     break 'play;
                 }
@@ -1287,6 +1307,17 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                 emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": true }));
             }
             drop(pcm);
+            if rested {
+                // 等到有声音要放再开。
+                while queue.is_empty() && lock(&line).is_none() && lock(&game).is_empty() {
+                    match rx.recv_timeout(REST_LOOK) {
+                        Ok(item) => queue.push_back(item),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                continue;
+            }
             watch.lost(Instant::now());
             std::thread::sleep(RETRY);
         }
@@ -1304,7 +1335,7 @@ fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32, level
             let secs = samples.len() as f32 / SAMPLE_RATE as f32;
             match wav::write(&path, &samples, SAMPLE_RATE) {
                 Ok(()) => json!({ "event": "recorded", "wav": path, "secs": secs }),
-                Err(e) => json!({ "event": "error", "what": format!("录音写不了 {}：{e}", path.display()) }),
+                Err(e) => json!({ "event": "error", "what": format!("cannot write the recording {}: {e}", path.display()) }),
             }
         }
         EarEvent::Sleep => json!({ "event": "sleep", "peak": level.0, "loudest": level.1, "threshold": level.2 }),
@@ -1318,14 +1349,14 @@ const CLIP_MAX_SECS: u32 = 60;
 /// 给 app 录的一段完了：`send` 就落成文件、路径给运行时；不然扔掉，告诉它不发了。
 fn clip_json((id, c): (u64, Clip), send: bool, out_dir: &std::path::Path, n: &mut u32) -> Value {
     if !send {
-        return json!({ "event": "clip", "id": id, "error": "不发了" });
+        return json!({ "event": "clip", "id": id, "error": "not sent" });
     }
     *n += 1;
     let path = out_dir.join(format!("clip-{n:03}.wav"));
     let secs = c.secs();
     match wav::write(&path, &c.finish(), SAMPLE_RATE) {
         Ok(()) => json!({ "event": "clip", "id": id, "wav": path, "secs": secs }),
-        Err(e) => json!({ "event": "clip", "id": id, "error": format!("录音写不了 {}：{e}", path.display()) }),
+        Err(e) => json!({ "event": "clip", "id": id, "error": format!("cannot write the recording {}: {e}", path.display()) }),
     }
 }
 
@@ -1336,10 +1367,10 @@ fn set_mixer(card: u32, mixer: &[String]) -> bool {
     for m in mixer {
         let r = match alsa::parse_mixer(m) {
             Some((name, value)) => alsa::mixer_set(card, name, value),
-            None => Err(anyhow::anyhow!("混音器设置要写成 名字=值：{m}")),
+            None => Err(anyhow::anyhow!("write a mixer setting as name=value: {m}")),
         };
         if let Err(e) = r {
-            emit(json!({ "event": "error", "what": format!("混音器：{e:#}") }));
+            emit(json!({ "event": "error", "what": format!("mixer: {e:#}") }));
             ok = false;
         }
     }
@@ -1388,30 +1419,30 @@ mod tests {
     #[test]
     fn watch_tells_missing_once_and_opened_once() {
         let t0 = Instant::now();
-        let mut w = Watch::new("麦克风", t0);
-        let e = anyhow::anyhow!("没有采集设备");
+        let mut w = Watch::new("microphone", t0);
+        let e = anyhow::anyhow!("no capture device");
         let said = w.missing(&e, t0).unwrap();
-        assert!(said.contains("麦克风打不开") && said.contains("没有采集设备"), "{said}");
+        assert!(said.contains("cannot open the microphone") && said.contains("no capture device"), "{said}");
         for _ in 0..100 {
             assert_eq!(w.missing(&e, t0), None);
         }
-        assert_eq!(w.opened().as_deref(), Some("麦克风开了"));
+        assert_eq!(w.opened().as_deref(), Some("microphone open"));
         // 拔了：再打不开马上说一次，插回来再说开了。
         w.lost(t0);
         assert!(w.missing(&e, t0).is_some());
         assert_eq!(w.missing(&e, t0), None);
-        assert_eq!(w.opened().as_deref(), Some("麦克风开了"));
+        assert_eq!(w.opened().as_deref(), Some("microphone open"));
         // 读出错但马上又开上：说一句开了。
         w.lost(t0);
-        assert_eq!(w.opened().as_deref(), Some("麦克风开了"));
+        assert_eq!(w.opened().as_deref(), Some("microphone open"));
     }
 
     /// 开机那一段（板载声卡还没出来）打不开不说；按时开上也不说。
     #[test]
     fn watch_is_quiet_while_booting() {
         let t0 = Instant::now();
-        let mut w = Watch::new("音箱", t0 + Duration::from_secs(90));
-        let e = anyhow::anyhow!("没有播放设备");
+        let mut w = Watch::new("speaker", t0 + Duration::from_secs(90));
+        let e = anyhow::anyhow!("no playback device");
         assert!(w.early(t0));
         assert_eq!(w.missing(&e, t0), None);
         assert_eq!(w.opened(), None);

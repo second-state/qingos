@@ -10,6 +10,7 @@ pub const NLA_F_NESTED: u16 = 0x8000;
 pub const ATTR_BSS: u16 = 47;
 const BSS_BSSID: u16 = 1;
 const BSS_FREQUENCY: u16 = 2;
+const BSS_CAPABILITY: u16 = 5;
 const BSS_INFORMATION_ELEMENTS: u16 = 6;
 const BSS_SIGNAL_MBM: u16 = 7;
 const BSS_STATUS: u16 = 9;
@@ -82,6 +83,21 @@ pub fn mac_str(m: &[u8; 6]) -> String {
     m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
 }
 
+/// 热点用哪种加密。连得了的只有头两种。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Security {
+    /// WPA2‑PSK（CCMP）：要口令。WPA2、WPA3 都认的热点也算这种。
+    Psk,
+    /// 没有密码，不加密。
+    Open,
+    /// 只认 WPA3。
+    Wpa3,
+    /// 企业认证（802.1X）：要账号。
+    Enterprise,
+    /// 别的：WEP、WPA 一代、OWE。
+    Other,
+}
+
 /// 扫到的一个热点。
 #[derive(Debug, Clone)]
 pub struct Bss {
@@ -90,7 +106,7 @@ pub struct Bss {
     /// 信号，百分之一 dBm。驱动没给是 [`NO_SIGNAL`]。
     pub signal_mbm: i32,
     pub ssid: String,
-    pub rsn_ccmp_psk: bool,
+    pub security: Security,
     /// 信息元素原样：探测响应的，没有就是信标的。
     pub ies: Vec<u8>,
     /// 多少毫秒以前收到的。
@@ -109,9 +125,11 @@ pub fn parse_bss(msg: &[u8]) -> Option<Bss> {
     // 探测响应的元素最全（信标里有的它都有）。被动扫描只收到信标时没有它，用信标的。
     let ies = find(&b, BSS_INFORMATION_ELEMENTS).filter(|d| !d.is_empty()).or_else(|| find(&b, BSS_BEACON_IES)).unwrap_or(&[]).to_vec();
     let (ssid, rsn) = parse_ies(&ies);
-    let rsn_ccmp_psk = rsn.map(rsn_is_ccmp_psk).unwrap_or(false);
+    // 能力位的第 4 位（Privacy）：要加密。WEP 只有它，没有元素。驱动没给能力位时当作要加密，不当成没有密码的。
+    let privacy = find(&b, BSS_CAPABILITY).and_then(|d| d.get(..2)).is_none_or(|d| u16::from_ne_bytes([d[0], d[1]]) & 0x10 != 0);
+    let security = security_of(&ies, rsn, privacy);
     let associated = u32_of(&b, BSS_STATUS) == Some(BSS_STATUS_ASSOCIATED);
-    Some(Bss { bssid, freq, signal_mbm, ssid, rsn_ccmp_psk, ies, seen_ms_ago: u32_of(&b, BSS_SEEN_MS_AGO), associated })
+    Some(Bss { bssid, freq, signal_mbm, ssid, security, ies, seen_ms_ago: u32_of(&b, BSS_SEEN_MS_AGO), associated })
 }
 
 /// 信息元素：名字（id 0）和 RSN（id 48）。
@@ -123,6 +141,8 @@ pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
         let (id, len) = (ies[i], ies[i + 1] as usize);
         let Some(body) = ies.get(i + 2..i + 2 + len) else { break };
         match id {
+            // 藏起来的热点，有的发空名字，有的发一串 0：都当没名字。
+            0 if body.iter().all(|b| *b == 0) => ssid.clear(),
             0 => ssid = String::from_utf8_lossy(body).to_string(),
             48 => rsn = Some(body),
             _ => {}
@@ -130,6 +150,46 @@ pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
         i += 2 + len;
     }
     (ssid, rsn)
+}
+
+/// 这个热点用哪种加密。`rsn` 是 [`parse_ies`] 给的，`privacy` 是能力位说要加密。
+fn security_of(ies: &[u8], rsn: Option<&[u8]>, privacy: bool) -> Security {
+    let Some(rsn) = rsn else {
+        return if privacy || has_wpa1(ies) { Security::Other } else { Security::Open };
+    };
+    if rsn_is_ccmp_psk(rsn) {
+        return Security::Psk;
+    }
+    // 认证方式的编号（IEEE 802.11 的 AKM suite）：8、9、24、25 是 WPA3 的 SAE；1、3、5、11、12、13 是 802.1X。
+    let akms = rsn_akms(rsn);
+    if akms.iter().any(|a| matches!(a, 8 | 9 | 24 | 25)) {
+        Security::Wpa3
+    } else if akms.iter().any(|a| matches!(a, 1 | 3 | 5 | 11 | 12 | 13)) {
+        Security::Enterprise
+    } else {
+        Security::Other
+    }
+}
+
+/// 有没有 WPA 一代的元素（id 221，00‑50‑F2，类型 1）。
+fn has_wpa1(ies: &[u8]) -> bool {
+    let mut i = 0;
+    while let Some(head) = ies.get(i..i + 2) {
+        let body = ies.get(i + 2..i + 2 + head[1] as usize).unwrap_or(&[]);
+        if head[0] == 221 && body.starts_with(&[0x00, 0x50, 0xF2, 0x01]) {
+            return true;
+        }
+        i += 2 + head[1] as usize;
+    }
+    false
+}
+
+/// RSN 元素里的认证方式，只要标准的（00‑0F‑AC）那些的编号。
+fn rsn_akms(rsn: &[u8]) -> Vec<u8> {
+    let Some(pc) = rsn.get(6..8).map(|d| u16::from_le_bytes([d[0], d[1]]) as usize) else { return Vec::new() };
+    let at = 8 + 4 * pc;
+    let Some(ac) = rsn.get(at..at + 2).map(|d| u16::from_le_bytes([d[0], d[1]]) as usize) else { return Vec::new() };
+    (0..ac).filter_map(|k| rsn.get(at + 2 + 4 * k..at + 6 + 4 * k)).filter(|s| s[..3] == [0x00, 0x0F, 0xAC]).map(|s| s[3]).collect()
 }
 
 /// RSN 元素里有没有「单播 CCMP + 认证 PSK」这一组。
@@ -272,6 +332,48 @@ mod tests {
         assert_eq!(band_of(b.freq), "2.4");
         assert!(parse_bss(&nested(ATTR_BSS, &[nla(BSS_FREQUENCY, &2437u32.to_ne_bytes())])).is_none(), "没有 BSSID");
         assert!(parse_bss(&nla(3, &7u32.to_ne_bytes())).is_none(), "没有 BSS");
+    }
+
+    /// 一个热点的扫描结果：能力位、名字 home，后面接 `more` 里的元素。
+    fn bss_with(cap: Option<u16>, more: &[u8]) -> Bss {
+        let mut items = vec![nla(BSS_BSSID, &BSSID), nla(BSS_INFORMATION_ELEMENTS, &[&ies()[..], more].concat())];
+        if let Some(c) = cap {
+            items.push(nla(BSS_CAPABILITY, &c.to_ne_bytes()));
+        }
+        parse_bss(&nested(ATTR_BSS, &items)).unwrap()
+    }
+
+    /// 一个 RSN 元素：CCMP，认证方式是 `akms`。
+    fn rsn(akms: &[u8]) -> Vec<u8> {
+        let mut b = vec![1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC, 4, akms.len() as u8, 0];
+        akms.iter().for_each(|a| b.extend([0, 0x0F, 0xAC, *a]));
+        b.extend([0, 0]);
+        [vec![48, b.len() as u8], b].concat()
+    }
+
+    #[test]
+    fn security_is_read_from_the_elements_and_the_privacy_bit() {
+        const ESS: u16 = 1;
+        const PRIVACY: u16 = 0x10;
+        assert_eq!(bss_with(Some(ESS), &[]).security, Security::Open);
+        assert_eq!(bss_with(Some(ESS | PRIVACY), &[]).security, Security::Other, "WEP：只有能力位");
+        assert_eq!(bss_with(None, &[]).security, Security::Other, "没给能力位：不当成没有密码的");
+        assert_eq!(bss_with(Some(ESS), &[221, 6, 0, 0x50, 0xF2, 1, 1, 0]).security, Security::Other, "WPA 一代");
+        assert_eq!(bss_with(Some(ESS), &[221, 6, 0, 0x50, 0xF2, 4, 1, 0]).security, Security::Open, "同一家的 WPS 元素不算加密");
+        let p = Some(ESS | PRIVACY);
+        assert_eq!(bss_with(p, &rsn(&[2])).security, Security::Psk);
+        assert_eq!(bss_with(p, &rsn(&[2, 8])).security, Security::Psk, "WPA2、WPA3 都认的：用 WPA2 连");
+        assert_eq!(bss_with(p, &rsn(&[8])).security, Security::Wpa3);
+        assert_eq!(bss_with(p, &rsn(&[1])).security, Security::Enterprise);
+        assert_eq!(bss_with(p, &rsn(&[18])).security, Security::Other, "OWE");
+        assert_eq!(bss_with(Some(ESS), &[48, 2, 1, 0]).security, Security::Other, "截断的 RSN 元素也不当成没有密码的");
+    }
+
+    #[test]
+    fn hidden_network_has_no_name() {
+        assert_eq!(parse_ies(&[0, 0]).0, "");
+        assert_eq!(parse_ies(&[0, 4, 0, 0, 0, 0]).0, "", "一串 0 也是藏起来的");
+        assert_eq!(parse_ies(&[0, 1, b'x']).0, "x");
     }
 
     #[test]

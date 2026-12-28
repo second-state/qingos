@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 // 桌屏现在用的那份（-screen-host）加上 CAMERA0 座的 IMX219。2026-11-08 写，模块没到，只编过。
 // 模块到了先在启动项里换成这份试；验过再并进 -screen-host。验法在 hardware.md「2026-11-08 CSI 摄像头」。
 #include "qrb2210-arduino-imola-screen-host.dts"

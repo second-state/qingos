@@ -120,7 +120,7 @@ impl Pcm {
             .read(true)
             .write(true)
             .open(&path)
-            .with_context(|| format!("打不开 {path}"))?;
+            .with_context(|| format!("cannot open {path}"))?;
         let fd = file.as_raw_fd();
 
         let mut version: i32 = 0;
@@ -128,7 +128,7 @@ impl Pcm {
             fd,
             IOCTL_PVERSION,
             &mut version as *mut _ as *mut _,
-            "问版本",
+            "get version",
         )?;
 
         // 硬件参数：全部先放开，再钉死我们要的。
@@ -156,14 +156,14 @@ impl Pcm {
             fd,
             IOCTL_HW_PARAMS,
             &mut hw as *mut _ as *mut _,
-            "设硬件参数",
+            "set hardware parameters",
         )?;
         let period_frames = get_int(&hw, PARAM_PERIOD_SIZE);
         let buffer_frames = get_int(&hw, PARAM_BUFFER_SIZE);
         let got_rate = get_int(&hw, PARAM_RATE);
         let got_ch = get_int(&hw, PARAM_CHANNELS);
         if got_rate != rate || got_ch != channels {
-            bail!("{path} 不支持 {rate} Hz × {channels} 声道（给的是 {got_rate} × {got_ch}）");
+            bail!("{path} does not support {rate} Hz × {channels} channels (it gave {got_rate} × {got_ch})");
         }
 
         // SAFETY: 同上。
@@ -184,9 +184,9 @@ impl Pcm {
             fd,
             IOCTL_SW_PARAMS,
             &mut sw as *mut _ as *mut _,
-            "设软件参数",
+            "set software parameters",
         )?;
-        ioctl(fd, IOCTL_PREPARE, std::ptr::null_mut(), "准备")?;
+        ioctl(fd, IOCTL_PREPARE, std::ptr::null_mut(), "prepare")?;
 
         Ok(Pcm {
             file,
@@ -201,7 +201,7 @@ impl Pcm {
     /// 读一帧一帧的交错样本；返回读到的帧数。欠载就重新准备再读。
     pub fn read(&mut self, buf: &mut [i16]) -> Result<usize> {
         if self.dir != Direction::Capture {
-            bail!("不是采集设备");
+            bail!("not a capture device");
         }
         let frames = (buf.len() / self.channels as usize) as u64;
         loop {
@@ -214,7 +214,7 @@ impl Pcm {
                 self.file.as_raw_fd(),
                 IOCTL_READI_FRAMES,
                 &mut x as *mut _ as *mut _,
-                "读",
+                "read",
             ) {
                 Ok(()) => return Ok(x.result as usize),
                 Err(e)
@@ -226,13 +226,13 @@ impl Pcm {
                         self.file.as_raw_fd(),
                         IOCTL_PREPARE,
                         std::ptr::null_mut(),
-                        "重新准备",
+                        "prepare again",
                     )?;
                     ioctl(
                         self.file.as_raw_fd(),
                         IOCTL_START,
                         std::ptr::null_mut(),
-                        "重新开始",
+                        "start again",
                     )
                     .ok();
                 }
@@ -246,14 +246,14 @@ impl Pcm {
             self.file.as_raw_fd(),
             IOCTL_START,
             std::ptr::null_mut(),
-            "开始",
+            "start",
         )
     }
 
     /// 写交错样本，阻塞到写完。欠载就重新准备。
     pub fn write(&mut self, buf: &[i16]) -> Result<()> {
         if self.dir != Direction::Playback {
-            bail!("不是播放设备");
+            bail!("not a playback device");
         }
         let mut off = 0usize;
         let mut retries = 0;
@@ -268,7 +268,7 @@ impl Pcm {
                 self.file.as_raw_fd(),
                 IOCTL_WRITEI_FRAMES,
                 &mut x as *mut _ as *mut _,
-                "写",
+                "write",
             ) {
                 Ok(()) => off += x.result as usize * self.channels as usize,
                 // 欠载（EPIPE）或者流停了（EIO，drain 之后会这样）：准备好再写。
@@ -294,7 +294,7 @@ impl Pcm {
             self.file.as_raw_fd(),
             IOCTL_DRAIN,
             std::ptr::null_mut(),
-            "放完",
+            "drain",
         );
         self.prepare()
     }
@@ -305,7 +305,7 @@ impl Pcm {
             self.file.as_raw_fd(),
             IOCTL_DROP,
             std::ptr::null_mut(),
-            "停",
+            "drop",
         );
         self.prepare()
     }
@@ -317,7 +317,7 @@ impl Pcm {
                 self.file.as_raw_fd(),
                 IOCTL_PREPARE,
                 std::ptr::null_mut(),
-                "准备",
+                "prepare",
             ) {
                 Err(e) if e.to_string().contains("resource busy") => {
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -325,7 +325,7 @@ impl Pcm {
                 r => return r,
             }
         }
-        bail!("ALSA 一直忙")
+        bail!("ALSA stays busy")
     }
 }
 
@@ -354,7 +354,7 @@ fn ioctl(fd: i32, req: libc::c_ulong, arg: *mut libc::c_void, what: &str) -> Res
     // SAFETY: req 和 arg 指向的结构体是配套的，由调用处保证。
     let r = unsafe { libc::ioctl(fd, req as _, arg) };
     if r < 0 {
-        return Err(anyhow!("ALSA {what}：{}", std::io::Error::last_os_error()));
+        return Err(anyhow!("ALSA {what}: {}", std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -476,15 +476,15 @@ pub fn mixer_set(card: u32, name: &str, value: &str) -> Result<()> {
         .read(true)
         .write(true)
         .open(format!("/dev/snd/controlC{card}"))
-        .with_context(|| format!("打不开声卡 {card} 的混音器"))?;
+        .with_context(|| format!("cannot open the mixer of sound card {card}"))?;
     let fd = ctl.as_raw_fd();
     if name.len() >= 44 {
-        bail!("控件名太长：{name}");
+        bail!("the control name is too long: {name}");
     }
     let mut id = ElemId { numid: 0, iface: CTL_IFACE_MIXER, device: 0, subdevice: 0, name: [0; 44], index: 0 };
     id.name[..name.len()].copy_from_slice(name.as_bytes());
     let mut info = ElemInfo { id, ty: 0, access: 0, count: 0, owner: 0, value: [0; 16], reserved: [0; 64] };
-    ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut info as *mut _ as *mut libc::c_void, "找控件").with_context(|| format!("没有控件「{name}」"))?;
+    ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut info as *mut _ as *mut libc::c_void, "find control").with_context(|| format!("no control \"{name}\""))?;
     let count = (info.count as usize).min(128);
     let mut v = ElemValue { id: info.id, indirect: 0, value: [0; 128], reserved: [0; 128] };
     match info.ty {
@@ -492,17 +492,17 @@ pub fn mixer_set(card: u32, name: &str, value: &str) -> Result<()> {
             let on = match value {
                 "1" | "on" | "true" => 1,
                 "0" | "off" | "false" => 0,
-                _ => bail!("「{name}」是开关，值「{value}」不认"),
+                _ => bail!("\"{name}\" is a switch and does not accept \"{value}\""),
             };
             v.value[..count].fill(on);
         }
         CTL_TYPE_INTEGER => {
-            let n: i64 = value.parse().with_context(|| format!("「{name}」要数字，值「{value}」不认"))?;
+            let n: i64 = value.parse().with_context(|| format!("\"{name}\" needs a number and does not accept \"{value}\""))?;
             let b = info_bytes(&info);
             let min = i64::from_ne_bytes(b[0..8].try_into().unwrap());
             let max = i64::from_ne_bytes(b[8..16].try_into().unwrap());
             if n < min || n > max {
-                bail!("「{name}」要 {min} 到 {max}，给的是 {n}");
+                bail!("\"{name}\" must be {min} to {max}, not {n}");
             }
             v.value[..count].fill(n as u64);
         }
@@ -513,7 +513,7 @@ pub fn mixer_set(card: u32, name: &str, value: &str) -> Result<()> {
                 let mut q = info;
                 // 问第 i 个选项叫什么：item 在联合体的第 4 字节起。
                 q.value[0] = (q.value[0] & 0xffff_ffff) | ((i as u64) << 32);
-                ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut q as *mut _ as *mut libc::c_void, "问选项")?;
+                ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut q as *mut _ as *mut libc::c_void, "get options")?;
                 let b = info_bytes(&q);
                 let raw = &b[8..72];
                 let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
@@ -522,7 +522,7 @@ pub fn mixer_set(card: u32, name: &str, value: &str) -> Result<()> {
                     break;
                 }
             }
-            let i = found.ok_or_else(|| anyhow!("「{name}」没有选项「{value}」"))?;
+            let i = found.ok_or_else(|| anyhow!("\"{name}\" has no option \"{value}\""))?;
             // 选项的值是 u32 数组，和整数共用一块地方。
             for ch in 0..count {
                 let w = &mut v.value[ch / 2];
@@ -530,9 +530,9 @@ pub fn mixer_set(card: u32, name: &str, value: &str) -> Result<()> {
                 *w = (*w & !(0xffff_ffffu64 << shift)) | ((i as u64) << shift);
             }
         }
-        other => bail!("「{name}」的类型 {other} 不支持"),
+        other => bail!("\"{name}\" has type {other}, which is not supported"),
     }
-    ioctl(fd, IOCTL_CTL_ELEM_WRITE, &mut v as *mut _ as *mut libc::c_void, "设控件").with_context(|| format!("设不了「{name}」"))?;
+    ioctl(fd, IOCTL_CTL_ELEM_WRITE, &mut v as *mut _ as *mut libc::c_void, "set control").with_context(|| format!("cannot set \"{name}\""))?;
     Ok(())
 }
 
@@ -543,7 +543,7 @@ pub fn mixer_list(card: u32, max: usize) -> Result<Vec<String>> {
         .read(true)
         .write(true)
         .open(format!("/dev/snd/controlC{card}"))
-        .with_context(|| format!("打不开声卡 {card} 的混音器"))?;
+        .with_context(|| format!("cannot open the mixer of sound card {card}"))?;
     let fd = ctl.as_raw_fd();
     let mut out = Vec::new();
     // 编号从 1 起，一般连着；连着几个没有就当完了。
@@ -553,11 +553,11 @@ pub fn mixer_list(card: u32, max: usize) -> Result<Vec<String>> {
             break;
         }
         if out.len() > max {
-            return Ok(vec![format!("（控件多于 {max} 个，不列）")]);
+            return Ok(vec![format!("(more than {max} controls, not listed)")]);
         }
         let id = ElemId { numid, iface: 0, device: 0, subdevice: 0, name: [0; 44], index: 0 };
         let mut info = ElemInfo { id, ty: 0, access: 0, count: 0, owner: 0, value: [0; 16], reserved: [0; 64] };
-        if ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut info as *mut _ as *mut libc::c_void, "找控件").is_err() {
+        if ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut info as *mut _ as *mut libc::c_void, "find control").is_err() {
             misses += 1;
             continue;
         }
@@ -566,8 +566,8 @@ pub fn mixer_list(card: u32, max: usize) -> Result<Vec<String>> {
         let name = String::from_utf8_lossy(&info.id.name[..end]).to_string();
         let mut v = ElemValue { id: info.id, indirect: 0, value: [0; 128], reserved: [0; 128] };
         let count = (info.count as usize).min(8);
-        let value = if ioctl(fd, IOCTL_CTL_ELEM_READ, &mut v as *mut _ as *mut libc::c_void, "读控件").is_err() {
-            "读不了".to_string()
+        let value = if ioctl(fd, IOCTL_CTL_ELEM_READ, &mut v as *mut _ as *mut libc::c_void, "read control").is_err() {
+            "cannot read".to_string()
         } else {
             match info.ty {
                 CTL_TYPE_BOOLEAN => v.value[..count].iter().map(|&x| if x != 0 { "on" } else { "off" }).collect::<Vec<_>>().join(","),
@@ -575,10 +575,10 @@ pub fn mixer_list(card: u32, max: usize) -> Result<Vec<String>> {
                     let b = info_bytes(&info);
                     let (min, max) = (i64::from_ne_bytes(b[0..8].try_into().unwrap()), i64::from_ne_bytes(b[8..16].try_into().unwrap()));
                     let vals: Vec<String> = v.value[..count].iter().map(|&x| (x as i64).to_string()).collect();
-                    format!("{}（{min} 到 {max}）", vals.join(","))
+                    format!("{} ({min} to {max})", vals.join(","))
                 }
                 CTL_TYPE_ENUMERATED => (0..count).map(|ch| ((v.value[ch / 2] >> ((ch % 2) * 32)) & 0xffff_ffff).to_string()).collect::<Vec<_>>().join(","),
-                other => format!("类型 {other}"),
+                other => format!("type {other}"),
             }
         };
         out.push(format!("{name} = {value}"));

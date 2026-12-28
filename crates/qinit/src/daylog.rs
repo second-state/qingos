@@ -22,6 +22,46 @@ const FLUSH_BYTES: usize = 32 << 10;
 /// 内存里最多攒多少：写不进去（盘满了、没挂上）时不让它一直长。
 const MAX_PENDING: usize = 1 << 20;
 
+/// 去掉终端的控制码（`ESC [ … 字母`，颜色、粗细）：日志在网页上看，不在终端上看。
+/// 管子一次给的不一定是整段，所以记着在不在一个控制码中间。
+#[derive(Default)]
+pub struct Plain {
+    esc: Esc,
+}
+
+#[derive(Default, PartialEq)]
+enum Esc {
+    #[default]
+    Out,
+    /// 刚见到 ESC。
+    Start,
+    /// 在 `[` 后面，等结尾的字母。
+    Csi,
+}
+
+impl Plain {
+    pub fn strip(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        for &b in bytes {
+            match self.esc {
+                Esc::Out if b == 0x1b => self.esc = Esc::Start,
+                Esc::Out => out.push(b),
+                Esc::Start if b == b'[' => self.esc = Esc::Csi,
+                Esc::Start => {
+                    self.esc = Esc::Out;
+                    out.push(b);
+                }
+                Esc::Csi => {
+                    if (0x40..=0x7e).contains(&b) {
+                        self.esc = Esc::Out;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 pub struct DayLog {
     dir: PathBuf,
     /// 还没写的，按天分开：跨了零点，前一天的照样写进前一天。
@@ -188,6 +228,16 @@ mod tests {
         let d = std::env::temp_dir().join(format!("qinit-daylog-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn plain_drops_colors_even_when_a_code_is_split() {
+        let mut p = Plain::default();
+        assert_eq!(p.strip("\x1b[2m[net] online\x1b[0m\n".as_bytes()), b"[net] online\n");
+        let mut out = p.strip(b"a\x1b[9");
+        out.extend(p.strip("2m◆ 好\x1b".as_bytes()));
+        out.extend(p.strip(b"[0mb"));
+        assert_eq!(String::from_utf8(out).unwrap(), "a◆ 好b");
     }
 
     #[test]

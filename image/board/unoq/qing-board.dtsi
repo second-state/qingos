@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 // 擎的几份板子设备树（-screen、-host、-gadget）都带的修正。
 //
 // 1. CPU 簇的电源域不挂在 MPM 下面。agatti.dtsi 写的是 cluster_pd 的 power-domains = <&mpm>，

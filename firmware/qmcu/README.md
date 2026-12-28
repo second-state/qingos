@@ -49,7 +49,7 @@ Apple Silicon 的 Mac 上，Arduino 自带的 ctags 是 x86 的，没装 Rosetta
 换成指向它的链接。它不给返回类型，所以 `qmcu.ino` 自己写了函数原型。
 
 `-p` 是出厂系统起来以后 `arduino-cli board list` 里的那个口：上传走 adb，让板子上的 openocd 经 SWD 刷 STM32。
-所以要在出厂系统里刷（QingOS 里没有 adb 和 openocd）。刷完回 QingOS，桥的日志里应有 `MCU 在线 v1，8 颗灯，3 个键，有旋钮`。
+所以要在出厂系统里刷（QingOS 里没有 adb 和 openocd）。刷完回 QingOS，桥的日志里应有 `MCU online v1, 8 LEDs, 3 buttons, knob`。
 
 ## 坑（2026-10-23 上板踩的）
 

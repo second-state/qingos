@@ -98,10 +98,10 @@ impl Scope {
     pub fn check(&self, to: SocketAddrV4, proto: Proto) -> std::result::Result<(), String> {
         let a = *to.ip();
         if self.loopback {
-            return if a.is_loopback() { Ok(()) } else { Err(format!("{a} 不行：开发机上只许 127.0.0.1（设 QING_PROBE_NET 才扫真的网）")) };
+            return if a.is_loopback() { Ok(()) } else { Err(format!("{a} is not allowed: a development computer allows only 127.0.0.1 (set QING_PROBE_NET to probe a real network)")) };
         }
         if self.prefix < MIN_PREFIX {
-            return Err(format!("本网段 /{} 太大，不是家里的网", self.prefix));
+            return Err(format!("the local network /{} is too large to be a home network", self.prefix));
         }
         if proto == Proto::Udp && (to == MDNS || to == SSDP) {
             return Ok(());
@@ -113,13 +113,13 @@ impl Scope {
             return Ok(());
         }
         if a.is_loopback() || a == self.ip {
-            return Err(format!("{a} 是本机，不许连"));
+            return Err(format!("{a} is this device, not allowed"));
         }
         if !private(a) {
-            return Err(format!("{a} 不是私有地址"));
+            return Err(format!("{a} is not a private address"));
         }
         if !self.contains(a) || a == self.broadcast() {
-            return Err(format!("{a} 不在本网段 {}/{}", self.ip, self.prefix));
+            return Err(format!("{a} is not in the local network {}/{}", self.ip, self.prefix));
         }
         Ok(())
     }
@@ -257,11 +257,11 @@ pub async fn tcp_exchange(to: SocketAddrV4, tls: bool, steps: &[(Vec<u8>, usize)
     let end = tokio::time::Instant::now() + timeout;
     let _slot = tcp_slots().acquire().await;
     pace().await;
-    let tcp = tokio::time::timeout_at(end, tokio::net::TcpStream::connect(to)).await.map_err(|_| anyhow!("连不上：超时"))??;
+    let tcp = tokio::time::timeout_at(end, tokio::net::TcpStream::connect(to)).await.map_err(|_| anyhow!("cannot connect: timeout"))??;
     let mut ex = Exchange::default();
     let mut io: Box<dyn Io> = if tls {
         let name = tokio_rustls::rustls::pki_types::ServerName::IpAddress((*to.ip()).into());
-        let s = tokio::time::timeout_at(end, tokio_rustls::TlsConnector::from(any_cert()).connect(name, tcp)).await.map_err(|_| anyhow!("TLS 握手超时"))?.map_err(|e| anyhow!("TLS 握手不成：{e}"))?;
+        let s = tokio::time::timeout_at(end, tokio_rustls::TlsConnector::from(any_cert()).connect(name, tcp)).await.map_err(|_| anyhow!("TLS handshake timeout"))?.map_err(|e| anyhow!("TLS handshake failed: {e}"))?;
         let (_, c) = s.get_ref();
         let version = c.protocol_version().map(|v| format!("{v:?}")).unwrap_or_default();
         let certs = c.peer_certificates().unwrap_or_default().iter().map(|d| d.to_vec()).collect();
@@ -271,7 +271,7 @@ pub async fn tcp_exchange(to: SocketAddrV4, tls: bool, steps: &[(Vec<u8>, usize)
         Box::new(tcp)
     };
     for (send, read_max) in steps {
-        if !send.is_empty() && tokio::time::timeout_at(end, io.write_all(send)).await.map_err(|_| anyhow!("发不出去：超时"))?.is_err() {
+        if !send.is_empty() && tokio::time::timeout_at(end, io.write_all(send)).await.map_err(|_| anyhow!("cannot send: timeout"))?.is_err() {
             ex.closed = true;
             break;
         }
@@ -314,7 +314,7 @@ fn speed_lock() -> std::result::Result<tokio::sync::MutexGuard<'static, ()>, tok
     LOCK.try_lock()
 }
 
-const SPEED_BUSY: &str = "上一次测速还没完";
+const SPEED_BUSY: &str = "the previous speed test is still running";
 
 /// 测下行：连上测速服务，发 `DOWN 秒数`，它连着发这么多秒。数收到的字节，从第一个字节到最后一个字节记时间。
 /// 回（字节数，毫秒）。对方多发也只收到 `secs` 加 5 秒为止。
@@ -322,7 +322,7 @@ pub async fn speed_down(to: SocketAddrV4, secs: u64) -> Result<(u64, u64)> {
     let _one = speed_lock().map_err(|_| anyhow!(SPEED_BUSY))?;
     let end = tokio::time::Instant::now() + Duration::from_secs(secs + 5);
     pace().await;
-    let mut tcp = tokio::time::timeout_at(end, tokio::net::TcpStream::connect(to)).await.map_err(|_| anyhow!("连不上：超时"))??;
+    let mut tcp = tokio::time::timeout_at(end, tokio::net::TcpStream::connect(to)).await.map_err(|_| anyhow!("cannot connect: timeout"))??;
     tcp.write_all(format!("DOWN {secs}\n").as_bytes()).await?;
     let mut buf = vec![0u8; MAX_BYTES];
     let (mut bytes, mut first, mut last) = (0u64, None, None);
@@ -339,7 +339,7 @@ pub async fn speed_down(to: SocketAddrV4, secs: u64) -> Result<(u64, u64)> {
     }
     match (first, last) {
         (Some(f), Some(l)) => Ok((bytes, l.duration_since(f).as_millis() as u64)),
-        _ => bail!("对方一个字节都没发"),
+        _ => bail!("the other side sent nothing"),
     }
 }
 
@@ -348,14 +348,14 @@ pub async fn speed_up(to: SocketAddrV4, secs: u64) -> Result<(u64, u64)> {
     let _one = speed_lock().map_err(|_| anyhow!(SPEED_BUSY))?;
     let end = tokio::time::Instant::now() + Duration::from_secs(secs + 15);
     pace().await;
-    let mut tcp = tokio::time::timeout_at(end, tokio::net::TcpStream::connect(to)).await.map_err(|_| anyhow!("连不上：超时"))??;
+    let mut tcp = tokio::time::timeout_at(end, tokio::net::TcpStream::connect(to)).await.map_err(|_| anyhow!("cannot connect: timeout"))??;
     tcp.write_all(format!("UP {secs}\n").as_bytes()).await?;
     let chunk = vec![0u8; MAX_BYTES];
     let stop = tokio::time::Instant::now() + Duration::from_secs(secs);
     while tokio::time::Instant::now() < stop {
         match tokio::time::timeout_at(stop, tcp.write_all(&chunk)).await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => bail!("发着断了：{e}"),
+            Ok(Err(e)) => bail!("the connection broke during the send: {e}"),
             Err(_) => break,
         }
     }
@@ -364,7 +364,7 @@ pub async fn speed_up(to: SocketAddrV4, secs: u64) -> Result<(u64, u64)> {
     let f: Vec<&str> = text.split_whitespace().collect();
     match (f.first(), f.get(1).and_then(|b| b.parse().ok()), f.get(2).and_then(|m| m.parse().ok())) {
         (Some(&"RESULT"), Some(b), Some(m)) => Ok((b, m)),
-        _ => bail!("对方没回 RESULT"),
+        _ => bail!("the other side did not reply RESULT"),
     }
 }
 
@@ -438,7 +438,7 @@ fn any_cert() -> Arc<tokio_rustls::rustls::ClientConfig> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
-            .expect("ring 支持默认的 TLS 版本")
+            .expect("ring supports the default TLS versions")
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AnyCert(provider)))
             .with_no_client_auth();
@@ -501,16 +501,16 @@ pub fn lan_http_client() -> Result<reqwest::Client> {
 
 /// 地址里的主机是不是一个 IPv4 地址，是的话连同端口给出来。局域网的 HTTP 只认地址，不认名字。
 pub fn url_target(url: &str) -> Result<SocketAddrV4> {
-    let (scheme, rest) = url.split_once("://").ok_or_else(|| anyhow!("地址不对：{url}"))?;
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| anyhow!("bad address: {url}"))?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let authority = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
     let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| anyhow!("端口不对：{url}"))?),
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| anyhow!("bad port: {url}"))?),
         None => (authority, if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 }),
     };
     match host.parse::<Ipv4Addr>() {
         Ok(ip) => Ok(SocketAddrV4::new(ip, port)),
-        Err(_) => bail!("局域网的 HTTP 只认 IPv4 地址，不认名字：{host}"),
+        Err(_) => bail!("LAN HTTP accepts only an IPv4 address, not a name: {host}"),
     }
 }
 

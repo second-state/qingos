@@ -5,7 +5,7 @@
 #include "sun50i-h700-anbernic-rg35xx-sp.dts"
 #include "qing-rg34xx-sp-input.dtsi"
 #include "qing-rg34xx-sp-power.dtsi"
-#include "qing-rg34xx-sp-usb.dtsi"
+/* 不再 include qing-rg34xx-sp-usb.dtsi：12-14 去掉：PI16 被 VBUS 稳压器拉低，菜单键等不管用（VibePlay 1.0.17）。上板验过键再加回 */
 
 / {
 	model = "Anbernic RG34XX-SP";

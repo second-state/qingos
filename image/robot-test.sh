@@ -37,33 +37,33 @@ wait_for() {  # 等第 $2 次「$1」，最多 $3 秒
 }
 fail=
 step() { if "$@"; then echo "  ok   $2"; else echo "  FAIL $2"; fail=1; fi; }
-step wait_for "起 /bin/qmotion" 1 120
-step wait_for "\[运动\] 用户 1020" 1 30
-step wait_for "身体\].*有心跳了" 1 120
+step wait_for "starting /bin/qmotion" 1 120
+step wait_for "\[motion\] user 1020" 1 30
+step wait_for "body\].*heartbeat received" 1 120
 sleep 2
 printf '站起来\n' >&3          # 参考 app go2 的本地档能力：直接做（ADR 0051）
-step wait_for "「做什么」1 做完了" 1 30
+step wait_for "task 1 done" 1 30
 step wait_for "好，站起来" 1 5
 sleep 5   # 站起来 2 秒后仿真推一下
 printf '/halt\n' >&3
-step wait_for "对面停了" 1 10
+step wait_for "the other side stopped" 1 10
 sleep 1
 printf '/resume\n' >&3; sleep 1
 printf '/body 趴下\n' >&3
-step wait_for "「做什么」2 做完了" 1 30
+step wait_for "task 2 done" 1 30
 printf '/body 站起来\n' >&3
-step wait_for "「做什么」3 做完了" 1 30
+step wait_for "task 3 done" 1 30
 printf '往前走 5 秒\n' >&3       # 远端档：第一次问人（ADR 0052 的走路，0051 的表）
 step wait_for "要往前走，允许吗" 1 20
 printf '/b\n' >&3
-step wait_for "「做什么」4 做完了" 1 30
+step wait_for "task 4 done" 1 30
 printf '速度上限改成 30\n' >&3   # 不可逆档：每次问人（串口的 /a 是确认键）
 step wait_for "把身体的速度上限改成 30%" 1 20
 printf '/a\n' >&3
-step wait_for "速度上限：30%" 1 20
+step wait_for "speed limit: 30%" 1 20
 printf '/body\n' >&3; sleep 2
 printf '/quit\n' >&3
-step wait_for "让运动进程先去安全姿势" 1 30
+step wait_for "telling the motion process to go to the safe pose" 1 30
 gone=
 for _ in $(seq 60); do kill -0 $Q 2>/dev/null || { gone=1; break; }; sleep 1; done
 if [ -n "$gone" ]; then echo "  ok   关机了"; else echo "  FAIL 60 秒还没关机"; fail=1; fi
@@ -81,17 +81,17 @@ check(any(r["z"] > 0.25 for r in rows), f"站起来了：躯干最高 {max(r['z'
 pushed = [i for i, r in enumerate(rows) if r.get("push")]
 after = rows[pushed[0]:pushed[0] + 75] if pushed else []
 check(bool(after) and all(r["z"] > 0.22 for r in after), f"推一下没倒：最多歪 {max((r['tilt'] for r in after), default=0):.1f}°")
-check("要退出了：先去安全姿势" in log, "运动进程收到关机，先去安全姿势")
+check("exiting: going to the safe pose" in log, "运动进程收到关机，先去安全姿势")
 end = rows[-25:]
 check(all(r["z"] < 0.15 and not r["strong"] for r in end), f"关机以后趴着、放软了：躯干 {end[-1]['z']:.3f} 米")
 walked = [r["x"] for r in rows]
 check(max(walked) - min(walked) > 0.5, f"往前走了：走出去 {max(walked) - min(walked):.2f} 米")
 check(max(r["tilt"] for r in rows) < 45, f"一次都没摔：最多歪 {max(r['tilt'] for r in rows):.1f}°")
-h = re.findall(r'健康 (\{.*?\})', log)
+h = re.findall(r'health (\{.*?\})', log)
 if h:
     s = json.loads(h[-1])
     print(f"  QEMU 里（没有 KVM 时是模拟的 CPU，只看个数）：每拍最晚醒 {s['worst_late_us']} 微秒，平均 {s['mean_late_us']}，超时 {s['overruns']} 次")
 sys.exit(1 if bad else 0)
 PY
-clean | grep -aE "\[init\].*(qmotion|运动进程)|\[运动\]" | head -12
+clean | grep -aE "\[init\].*(qmotion|motion process)|\[motion\]" | head -12
 if [ -z "$fail" ]; then echo "== 运动进程在 QEMU 里过了"; else echo "== 有一步没过，看 $LOG"; exit 1; fi

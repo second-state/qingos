@@ -4,6 +4,8 @@
 #
 #   scripts/ota-pack.sh [输出目录]        # 默认 image/out/unoq-ota；要先 ARCH=arm64 image/docker/build.sh
 #   QING_OTA_KEY=<私钥文件>              # 默认 ~/.config/qing/ota-signing.key（qing ota keygen 生成的）
+#   QING_OTA_VERSION=<版本>             # 包是哪一版。默认是镜像的 [update] version，没有就是 QingOS 的版本号。
+#                                       # 不在开发者模式下，设备只装比自己新的（ADR 0080 第 5 条）
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC=image/out/unoq
@@ -27,6 +29,11 @@ if [ -f "$SRC/qing-data-device.squashfs" ]; then
   cp "$SRC/qing-data-device.squashfs" "$OUT/qing-data.squashfs"
   DATA=qing-data.squashfs
 fi
-( cd "$OUT" && shasum -a 256 Image initramfs.cpio.gz ./*.dtb $DATA | sed 's| \./| |' > SHA256SUMS )
+# 包是哪一版：签过名的清单里列着它的校验和。
+VERSION=${QING_OTA_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("update", {}).get("version", ""))' "$SRC/rootfs/etc/qing.toml" 2>/dev/null || true)}
+[ -n "$VERSION" ] || VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+echo "$VERSION" > "$OUT/VERSION"
+echo "包的版本：$VERSION"
+( cd "$OUT" && shasum -a 256 Image initramfs.cpio.gz ./*.dtb $DATA VERSION | sed 's| \./| |' > SHA256SUMS )
 cargo run -q -p qdevice -- ota sign "$OUT" "$KEY"
 ls -lh "$OUT"

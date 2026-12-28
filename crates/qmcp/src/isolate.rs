@@ -91,7 +91,7 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
     // 关进目录的规则和系统调用的名单在这边备好（要打开目录、要分配），子进程里只剩两三个系统调用。
     #[cfg(target_os = "linux")]
     let cage = match (&spec.confine, root) {
-        (Some(c), true) => Some(cage::Cage::build(c).map_err(|e| anyhow!("隔离不了，不跑：{e}"))?),
+        (Some(c), true) => Some(cage::Cage::build(c).map_err(|e| anyhow!("cannot isolate it, not running it: {e}"))?),
         _ => None,
     };
     #[cfg(target_os = "linux")]
@@ -133,11 +133,11 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
         }
     }
     let child = cmd.spawn()?;
-    let pid = child.id().ok_or_else(|| anyhow!("没拿到 pid"))?;
+    let pid = child.id().ok_or_else(|| anyhow!("no pid"))?;
     let mut isolated = root;
     if root {
         if let Err(e) = cgroup(&spec.name, pid, spec.memory_mb) {
-            eprintln!("[qing] {}: cgroup 没设上（{e}），先这么跑", spec.name);
+            eprintln!("[qing] {}: cannot set the cgroup ({e}), running without it", spec.name);
             isolated = false;
         }
     }
@@ -152,7 +152,7 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
 fn cgroup(name: &str, pid: u32, memory_mb: u64) -> std::io::Result<()> {
     let root = Path::new("/sys/fs/cgroup");
     if !root.join("cgroup.controllers").exists() {
-        return Err(std::io::Error::other("没有 cgroup2"));
+        return Err(std::io::Error::other("no cgroup2"));
     }
     let qing = root.join("qing");
     std::fs::create_dir_all(&qing)?;
@@ -211,7 +211,7 @@ mod cage {
             // SAFETY: 系统调用，参数是空指针加标志，问内核支持到哪一版。
             let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u8>(), 0usize, CREATE_RULESET_VERSION) };
             if abi < 1 {
-                return Err(std::io::Error::other("内核没有 Landlock（CONFIG_SECURITY_LANDLOCK，CONFIG_LSM 里要有 landlock）"));
+                return Err(std::io::Error::other("the kernel has no Landlock (needs CONFIG_SECURITY_LANDLOCK, and landlock in CONFIG_LSM)"));
             }
             let mut handled = V1;
             if abi >= 2 {

@@ -165,13 +165,13 @@ impl Paper {
             match screen.dirty(&clips) {
                 Ok(()) => return,
                 Err(e) => {
-                    eprintln!("[screen] 电子纸：屏不认 DIRTYFB（{e:#}），改成每次整屏交");
+                    eprintln!("[screen] e-paper: the screen does not support DIRTYFB ({e:#}), using full updates");
                     self.no_dirty = true;
                 }
             }
         }
         if let Err(e) = screen.show_front() {
-            eprintln!("[screen] 电子纸：交不上画面：{e:#}");
+            eprintln!("[screen] e-paper: cannot submit the picture: {e:#}");
         }
     }
 }

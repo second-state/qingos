@@ -89,23 +89,32 @@ impl Perms {
         self.network || self.location || self.mic || self.call || self.listen != 0 || self.lan || self.mdns
     }
 
-    /// 比 `old` 多要了什么。更新时多要了就不自动装（ADR 0037 第 8 条）。
+    /// 比 `old` 多要了没有。更新时多要了就不自动装（ADR 0037 第 8 条）。
     pub fn adds_to(&self, old: &Perms) -> bool {
-        (self.network && !old.network)
-            || self.hosts.iter().any(|h| !old.hosts.contains(h))
-            || (self.location && !old.location)
-            || (self.mic && !old.mic)
-            || (self.call && !old.call)
-            || (self.listen != 0 && self.listen != old.listen)
-            || (self.lan && !old.lan)
-            || (self.mdns && !old.mdns)
+        let more = self.added(old);
+        more.any() || !more.hosts.is_empty()
+    }
+
+    /// 比 `old` 多要的那几样。屏上问更新时只列这些（ADR 0080 第 9 条）。
+    pub fn added(&self, old: &Perms) -> Perms {
+        Perms {
+            network: self.network && !old.network,
+            hosts: self.hosts.iter().filter(|h| !old.hosts.contains(h)).cloned().collect(),
+            location: self.location && !old.location,
+            mic: self.mic && !old.mic,
+            call: self.call && !old.call,
+            listen: if self.listen != old.listen { self.listen } else { 0 },
+            lan: self.lan && !old.lan,
+            mdns: self.mdns && !old.mdns,
+        }
     }
 
     /// 装之前屏上列的那几行。
     pub fn lines(&self, en: bool) -> Vec<String> {
         let pick = |zh: &str, e: &str| if en { e.to_string() } else { zh.to_string() };
         let mut out = Vec::new();
-        if self.network {
+        // 只多了几个地址时 `network` 是 false（[`Perms::added`]）：也列。
+        if self.network || !self.hosts.is_empty() {
             out.push(match (self.hosts.is_empty(), en) {
                 (true, _) => pick("上网", "Internet"),
                 (false, false) => format!("上网，只连 {}", self.hosts.join("、")),
@@ -134,9 +143,9 @@ impl Perms {
 impl List {
     /// 解析列表的字节。不认的格式整份不收；不认的字段跳过。
     pub fn parse(bytes: &[u8]) -> Result<List> {
-        let l: List = serde_json::from_slice(bytes).context("列表不是认得的 JSON")?;
+        let l: List = serde_json::from_slice(bytes).context("the list is not known JSON")?;
         if l.format != FORMAT {
-            bail!("列表的格式是 {}，这台设备只认 {FORMAT}", l.format);
+            bail!("the list has format {}, this device knows only {FORMAT}", l.format);
         }
         Ok(l)
     }
@@ -211,6 +220,36 @@ pub struct Offer {
     pub sha256: String,
 }
 
+/// 一台掌机上人自己做的一个 app（ADR 0087，`/nearby/own` 的一项）。没有签名，收的那头在屏上说清楚。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Own {
+    pub name: String,
+    pub version: String,
+    pub title: String,
+    pub title_zh: Option<String>,
+    pub title_en: Option<String>,
+}
+
+impl Own {
+    pub fn of(a: &crate::apps::Installed) -> Own {
+        Own { name: a.name.clone(), version: a.version.clone(), title: a.title.clone(), title_zh: a.title_zh.clone(), title_en: a.title_en.clone() }
+    }
+
+    /// 名字只有字母、数字、`-`、`_`，不超过 64 个：它要进路径。
+    pub fn name_ok(name: &str) -> bool {
+        !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }
+
+    /// 这种语言的界面上叫什么。对方写的，最多 40 个字。
+    pub fn title_in(&self, en: bool) -> String {
+        let own = if en { &self.title_en } else { &self.title_zh };
+        let t = own.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.title.clone());
+        let t: String = t.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+        if t.is_empty() { self.name.clone() } else { t }
+    }
+}
+
 /// 集市在状态盘上的东西。测试里换成临时目录。
 #[derive(Debug, Clone)]
 pub struct Disk {
@@ -235,9 +274,9 @@ impl Disk {
         let l = List::parse(bytes)?;
         let seen = self.seq();
         if l.seq < seen {
-            bail!("列表的 seq 是 {}，比见过的 {seen} 旧，不收", l.seq);
+            bail!("the seq of the list is {}, older than the last one {seen}, refused", l.seq);
         }
-        std::fs::create_dir_all(&self.dir).with_context(|| format!("建不了 {}", self.dir.display()))?;
+        std::fs::create_dir_all(&self.dir).with_context(|| format!("cannot create {}", self.dir.display()))?;
         // 只带一个 app 的列表不盖掉同一个 seq 的全列表：停用单两份一样，全的那份 app 多。
         let partial = self.list().is_some_and(|old| old.seq == l.seq && old.apps.len() > l.apps.len());
         if !partial {
@@ -309,8 +348,8 @@ impl Disk {
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("new");
-    std::fs::write(&tmp, bytes).with_context(|| format!("写不了 {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("换不了 {}", path.display()))
+    std::fs::write(&tmp, bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))
 }
 
 /// sha256 的前 8 个字：日志里写这么多。

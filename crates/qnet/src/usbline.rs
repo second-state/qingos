@@ -40,9 +40,9 @@ pub async fn serve() -> Result<()> {
     let Some(ifname) = ifname else { return Ok(()) };
     crate::ifconfig::up(&ifname)?;
     crate::ifconfig::set_addr(&ifname, ADDR, MASK)?;
-    eprintln!("[net] 调试线：{ifname} 是 {ADDR}，电脑接上线开 http://{ADDR}/");
+    eprintln!("[net] debug cable: {ifname} is {ADDR}. Connect a computer and open http://{ADDR}/");
     if let Some(proxy) = crate::dev_proxy() {
-        eprintln!("[net] 借电脑的网：联网走调试线上的代理 {proxy}（开发者模式）");
+        eprintln!("[net] using the network of the computer through the debug cable proxy {proxy} (developer mode)");
         tokio::spawn(host_clock(proxy));
     }
     crate::dhcp::serve(&ifname, ADDR, false).await
@@ -54,7 +54,7 @@ async fn host_clock(proxy: String) {
         match ask_host_time(&proxy).await {
             Ok(unix) => {
                 let t = crate::sntp::set_from_host(unix);
-                eprintln!("[net] 时间：调试线上的电脑给的，本机差 {:+.0} 秒{}", t.offset_secs, if t.clock_set { "，已拨准" } else { "，时钟没拨" });
+                eprintln!("[net] time from the computer on the debug cable, offset {:+.0} s{}", t.offset_secs, if t.clock_set { ", clock set" } else { ", clock not set" });
                 tokio::time::sleep(Duration::from_secs(3600)).await;
             }
             // 电脑那头的代理可能还没起：过一会儿再问。
@@ -71,7 +71,7 @@ async fn ask_host_time(proxy: &str) -> Result<f64> {
     s.write_all(b"GET http://qing.time/ HTTP/1.1\r\nHost: qing.time\r\nConnection: close\r\n\r\n").await?;
     let mut buf = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf)).await;
-    parse_host_time(&String::from_utf8_lossy(&buf)).ok_or_else(|| anyhow::anyhow!("代理没给时间"))
+    parse_host_time(&String::from_utf8_lossy(&buf)).ok_or_else(|| anyhow::anyhow!("the proxy gave no time"))
 }
 
 fn parse_host_time(reply: &str) -> Option<f64> {

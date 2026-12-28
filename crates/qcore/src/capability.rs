@@ -33,11 +33,11 @@ pub trait Capability: Send + Sync {
 /// 能力做到一半就不知道下场了：等不到回应、能力进程中途退出。
 /// 和别的报错不一样：它可能已经做了。守门人交给模型时说「结果不明」，不让它直接再做一次。
 #[derive(Debug)]
-pub struct Unknown(pub String);
+pub struct Unknown(pub crate::said::Said);
 
 impl std::fmt::Display for Unknown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        self.0.fmt(f)
     }
 }
 

@@ -79,10 +79,10 @@ impl State {
     /// 给人看的名字。
     pub fn name(self) -> &'static str {
         match self {
-            State::Ready => "正常",
-            State::Halted => "停着",
-            State::Safe => "安全状态",
-            State::Fault => "出错",
+            State::Ready => "normal",
+            State::Halted => "stopped",
+            State::Safe => "in the safe state",
+            State::Fault => "in error",
         }
     }
 }

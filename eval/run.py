@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 HERE = ROOT / "eval"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # 守门人日志里没做成的两种：报错、不知道做没做。别的都是做了。
-NOT_DONE = re.compile(r"没做成|不知道做没做")
+NOT_DONE = re.compile(r"error, not done|outcome unknown")
 SAMPLES = {"light", "timer", "order", "message", "flight", "miles", "weather"}
 
 

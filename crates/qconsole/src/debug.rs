@@ -63,7 +63,7 @@ pub fn redact_cmdline(s: &str) -> String {
 }
 
 fn file(p: &str) -> String {
-    std::fs::read_to_string(p).map(|s| s.trim_end().to_string()).unwrap_or_else(|e| format!("（读不了 {p}：{e}）"))
+    std::fs::read_to_string(p).map(|s| s.trim_end().to_string()).unwrap_or_else(|e| format!("(cannot read {p}: {e})"))
 }
 
 fn first_lines(s: String, n: usize) -> String {
@@ -73,7 +73,7 @@ fn first_lines(s: String, n: usize) -> String {
 /// 一个目录下每一项读几个属性：`名字  属性=值 …`。
 fn each(dir: &str, attrs: &[&str]) -> String {
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return format!("（没有 {dir}）");
+        return format!("(no {dir})");
     };
     let mut names: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     names.sort();
@@ -92,16 +92,16 @@ fn each(dir: &str, attrs: &[&str]) -> String {
 
 /// 「电源」一节下面的说明。AXP717 的电池电流没有刻度：驱动把寄存器 CA/CB 的值原样当 mA 报，
 /// 数据手册 V1.2 删了这两个寄存器。真机上充电上限 1024 mA 时读到约 2124，放电时也是正数。
-const POWER_NOTE: &str = "\n（AXP717 的电池 current_now 是原始值，单位不明，也不分充电和放电。）";
+const POWER_NOTE: &str = "\n(The current_now of the AXP717 battery is a raw value. Its unit is unknown, and it is the same for charge and discharge.)";
 
 /// 电源芯片（I2C 地址 0x34，AXP717）在 debugfs 里的寄存器。
 fn pmic_registers() -> String {
     let Ok(rd) = std::fs::read_dir("/sys/kernel/debug/regmap") else {
-        return "（没有 /sys/kernel/debug/regmap）".into();
+        return "(no /sys/kernel/debug/regmap)".into();
     };
     match rd.flatten().find(|e| e.file_name().to_string_lossy().ends_with("-0034")) {
         Some(e) => file(&e.path().join("registers").to_string_lossy()),
-        None => "（regmap 里没有 0x34）".into(),
+        None => "(no 0x34 in regmap)".into(),
     }
 }
 
@@ -109,7 +109,7 @@ fn pmic_registers() -> String {
 fn devices(dir: &str) -> String {
     use std::os::unix::fs::MetadataExt;
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return format!("（没有 {dir}）");
+        return format!("(no {dir})");
     };
     let mut out: Vec<String> = rd
         .flatten()
@@ -135,7 +135,7 @@ fn kernel_log(n: usize) -> String {
         // SYSLOG_ACTION_READ_ALL：读整个环形缓冲，不清。
         let got = unsafe { libc::klogctl(3, buf.as_mut_ptr().cast(), buf.len() as i32) };
         if got < 0 {
-            return format!("读不了：{}", std::io::Error::last_os_error());
+            return format!("cannot read: {}", std::io::Error::last_os_error());
         }
         buf.truncate(got as usize);
         tail(String::from_utf8_lossy(&buf).trim_end(), n)
@@ -168,34 +168,37 @@ fn processes() -> String {
 /// 系统现在的样子，一段一段：标题和内容。都是只读的文件，读不了就写为什么。
 pub fn snapshot() -> Vec<(&'static str, String)> {
     vec![
-        ("启动参数", redact_cmdline(&file("/proc/cmdline"))),
-        ("开机多久（秒）", file("/proc/uptime")),
-        ("负载", file("/proc/loadavg")),
-        ("内存", first_lines(file("/proc/meminfo"), 5)),
-        ("挂载", file("/proc/mounts")),
-        ("远程处理器", each("/sys/class/remoteproc", &["name", "state", "firmware"])),
-        ("等着的驱动（devices_deferred）", file("/sys/kernel/debug/devices_deferred")),
-        ("声卡", format!("{}\n{}", file("/proc/asound/cards"), file("/proc/asound/pcm"))),
+        ("boot arguments", redact_cmdline(&file("/proc/cmdline"))),
+        ("uptime (s)", file("/proc/uptime")),
+        ("load", file("/proc/loadavg")),
+        ("memory", first_lines(file("/proc/meminfo"), 5)),
+        ("mounts", file("/proc/mounts")),
+        ("remote processors", each("/sys/class/remoteproc", &["name", "state", "firmware"])),
+        ("deferred drivers (devices_deferred)", file("/sys/kernel/debug/devices_deferred")),
+        ("sound cards", format!("{}\n{}", file("/proc/asound/cards"), file("/proc/asound/pcm"))),
         ("/dev/snd", devices("/dev/snd")),
-        ("网卡", each("/sys/class/net", &["operstate", "carrier", "address"])),
-        ("无线", file("/proc/net/wireless")),
-        ("屏", format!("{}\n{}", devices("/dev/dri"), each("/sys/class/drm", &["status", "enabled"]))),
-        ("背光", each("/sys/class/backlight", &["type", "brightness", "max_brightness", "actual_brightness", "bl_power"])),
-        ("输入设备", file("/proc/bus/input/devices")),
+        ("network cards", each("/sys/class/net", &["operstate", "carrier", "address"])),
+        ("wireless", file("/proc/net/wireless")),
+        ("screen", format!("{}\n{}", devices("/dev/dri"), each("/sys/class/drm", &["status", "enabled"]))),
+        ("backlight", each("/sys/class/backlight", &["type", "brightness", "max_brightness", "actual_brightness", "bl_power"])),
+        ("input devices", file("/proc/bus/input/devices")),
         ("RTC", each("/sys/class/rtc", &["name", "date", "time"])),
         // 插着 USB 电量还掉（11-20 RG34XXSP）：看输入限流、BC1.2 认出的口、电池的电流和充电电流。
-        ("电源", each("/sys/class/power_supply", &["type", "online", "status", "capacity", "voltage_now", "current_now", "input_current_limit", "voltage_min", "usb_type", "constant_charge_current", "constant_charge_current_max", "health"]) + POWER_NOTE),
-        ("电源芯片的寄存器", pmic_registers()),
-        ("GPIO（内核占着的脚）", file("/sys/kernel/debug/gpio")),
+        ("power", each("/sys/class/power_supply", &["type", "online", "status", "capacity", "voltage_now", "current_now", "input_current_limit", "voltage_min", "usb_type", "constant_charge_current", "constant_charge_current_max", "health"]) + POWER_NOTE),
+        // 耗电（12-14 RG34XXSP）：CPU 降没降频、每一档停了多久（time_in_state）、芯片多热。
+        ("CPU frequency", each("/sys/devices/system/cpu/cpufreq", &["scaling_governor", "scaling_cur_freq", "scaling_min_freq", "scaling_max_freq", "scaling_available_frequencies", "stats/time_in_state"])),
+        ("temperature", each("/sys/class/thermal", &["type", "temp"])),
+        ("power chip registers", pmic_registers()),
+        ("GPIO (pins that the kernel uses)", file("/sys/kernel/debug/gpio")),
         // 声卡写不进数据时看 DMA 的中断涨不涨（11-19 RG34XXSP 上没声音）。
-        ("中断", file("/proc/interrupts")),
+        ("interrupts", file("/proc/interrupts")),
         // 放音：DMA 一次都没搬完（中断 0，11-19 RG34XXSP）。看 PCM 的指针动没动、codec 的寄存器、音频时钟、DMA 通道。
-        ("放音的 PCM", format!("{}\n{}", file("/proc/asound/card0/pcm0p/sub0/status"), file("/proc/asound/card0/pcm0p/sub0/hw_params"))),
-        ("codec 的寄存器", file("/sys/kernel/debug/regmap/5096000.codec/registers")),
-        ("音频和 DMA 的时钟", matching(&file("/sys/kernel/debug/clk/clk_summary"), &["audio", "codec", "dma", "mbus", "enable", "clock"])),
-        ("DMA 通道", file("/sys/kernel/debug/dmaengine/summary")),
-        ("内核日志（最后 120 行）", kernel_log(120)),
-        ("进程", processes()),
+        ("playback PCM", format!("{}\n{}", file("/proc/asound/card0/pcm0p/sub0/status"), file("/proc/asound/card0/pcm0p/sub0/hw_params"))),
+        ("codec registers", file("/sys/kernel/debug/regmap/5096000.codec/registers")),
+        ("audio and DMA clocks", matching(&file("/sys/kernel/debug/clk/clk_summary"), &["audio", "codec", "dma", "mbus", "enable", "clock"])),
+        ("DMA channels", file("/sys/kernel/debug/dmaengine/summary")),
+        ("kernel log (last 120 lines)", kernel_log(120)),
+        ("processes", processes()),
     ]
 }
 
@@ -203,7 +206,7 @@ pub fn snapshot() -> Vec<(&'static str, String)> {
 pub fn snapshot_text() -> String {
     snapshot()
         .into_iter()
-        .map(|(t, c)| format!("== {t} ==\n{}\n", if c.trim().is_empty() { "（空）" } else { c.as_str() }))
+        .map(|(t, c)| format!("== {t} ==\n{}\n", if c.trim().is_empty() { "(empty)" } else { c.as_str() }))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -228,7 +231,7 @@ mod tests {
     fn snapshot_reads_without_failing() {
         // Mac 上大多读不了：每段都在，写着为什么。
         let s = snapshot_text();
-        assert!(s.contains("== 远程处理器 =="));
+        assert!(s.contains("== remote processors =="));
     }
 
     #[test]

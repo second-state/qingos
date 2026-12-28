@@ -9,6 +9,7 @@
 //! - 编译：`POST {url}`，body 是 tar（`application/x-tar`），头 `Authorization: Bearer <令牌>`。
 //!   200 回包本身；401 是令牌不认；别的回编译器的输出（JSON 的 `log` 或者纯文本）。
 
+use crate::said::{both, Explain};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -63,7 +64,7 @@ pub enum Built {
 }
 
 fn client(timeout: Duration) -> Result<reqwest::Client> {
-    reqwest::Client::builder().timeout(timeout).build().context("建不了 HTTP 客户端")
+    reqwest::Client::builder().timeout(timeout).build().context("cannot create the HTTP client")
 }
 
 fn join(base: &str, tail: &str) -> String {
@@ -73,29 +74,29 @@ fn join(base: &str, tail: &str) -> String {
 /// 开始登录。
 pub async fn login_start(cfg: &BuildCfg) -> Result<Login> {
     if cfg.login.is_empty() {
-        bail!("产品配置的 [build] 没写 login");
+        bail!(both("the product configuration has no login in [build]", "产品配置的 [build] 没写 login"));
     }
-    let resp = client(Duration::from_secs(20))?.post(join(&cfg.login, "start")).send().await.context("连不上登录服务")?;
+    let resp = client(Duration::from_secs(20))?.post(join(&cfg.login, "start")).send().await.said(|| both("cannot connect to the sign-in service", "连不上登录服务"))?;
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        bail!("登录服务回 {status}：{}", v["error"].as_str().unwrap_or(""));
+        bail!(both(format!("the sign-in service replied {status}: {}", v["error"].as_str().unwrap_or("")), format!("登录服务回 {status}：{}", v["error"].as_str().unwrap_or(""))));
     }
     parse_login(&v)
 }
 
 fn parse_login(v: &Value) -> Result<Login> {
-    let s = |k: &str| v[k].as_str().map(str::to_string).filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("登录服务回的没有 {k}"));
+    let s = |k: &str| v[k].as_str().map(str::to_string).filter(|s| !s.is_empty()).ok_or_else(|| anyhow!(both(format!("the reply of the sign-in service has no {k}"), format!("登录服务回的没有 {k}"))));
     Ok(Login { device_code: s("device_code")?, user_code: s("user_code")?, verification_uri: s("verification_uri")?, interval: v["interval"].as_u64().unwrap_or(5).clamp(1, 60) })
 }
 
 /// 问一次登录好了没有。
 pub async fn login_poll(cfg: &BuildCfg, device_code: &str) -> Result<Poll> {
-    let resp = client(Duration::from_secs(20))?.post(join(&cfg.login, "poll")).json(&json!({ "device_code": device_code })).send().await.context("连不上登录服务")?;
+    let resp = client(Duration::from_secs(20))?.post(join(&cfg.login, "poll")).json(&json!({ "device_code": device_code })).send().await.said(|| both("cannot connect to the sign-in service", "连不上登录服务"))?;
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        bail!("登录服务回 {status}：{}", v["error"].as_str().unwrap_or(""));
+        bail!(both(format!("the sign-in service replied {status}: {}", v["error"].as_str().unwrap_or("")), format!("登录服务回 {status}：{}", v["error"].as_str().unwrap_or(""))));
     }
     parse_poll(&v)
 }
@@ -104,7 +105,7 @@ fn parse_poll(v: &Value) -> Result<Poll> {
     match v["token"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => Ok(Poll::Done { token: t.to_string(), login: v["login"].as_str().unwrap_or("").to_string() }),
         None if !v["pending"].is_null() => Ok(Poll::Pending),
-        None => bail!("登录没成：{}", v["error"].as_str().unwrap_or("服务回的既没有 token 也没有 pending")),
+        None => bail!(both(format!("sign-in failed: {}", v["error"].as_str().unwrap_or("服务回的既没有 token 也没有 pending")), format!("登录没成：{}", v["error"].as_str().unwrap_or("服务回的既没有 token 也没有 pending")))),
     }
 }
 
@@ -118,10 +119,10 @@ pub fn save_token(cfg: &BuildCfg, token: &str) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = format!("{}.tmp", cfg.token_file);
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).with_context(|| format!("写不了 {tmp}"))?;
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).with_context(|| format!("cannot write {tmp}"))?;
     f.write_all(token.as_bytes())?;
     f.sync_all()?;
-    std::fs::rename(&tmp, &cfg.token_file).with_context(|| format!("存不了 {}", cfg.token_file))?;
+    std::fs::rename(&tmp, &cfg.token_file).with_context(|| format!("cannot save {}", cfg.token_file))?;
     Ok(())
 }
 
@@ -133,7 +134,7 @@ pub fn forget_token(cfg: &BuildCfg) {
 /// 把源码（tar）发去编。
 pub async fn build(cfg: &BuildCfg, token: &str, tar: Vec<u8>) -> Result<Built> {
     if cfg.url.is_empty() {
-        bail!("产品配置的 [build] 没写 url");
+        bail!(both("the product configuration has no url in [build]", "产品配置的 [build] 没写 url"));
     }
     let resp = client(Duration::from_secs(cfg.timeout_secs))?
         .post(&cfg.url)
@@ -142,10 +143,10 @@ pub async fn build(cfg: &BuildCfg, token: &str, tar: Vec<u8>) -> Result<Built> {
         .body(tar)
         .send()
         .await
-        .context("连不上编译服务")?;
+        .said(|| both("cannot connect to the build service", "连不上编译服务"))?;
     let status = resp.status();
     let json = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("application/json"));
-    let body = resp.bytes().await.context("编译服务的回话没收完")?.to_vec();
+    let body = resp.bytes().await.said(|| both("the reply of the build service is incomplete", "编译服务的回话没收完"))?.to_vec();
     Ok(answer(status.as_u16(), json, body))
 }
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 // 排查用：USB-C 口硬写成设备，内核的 g_serial 把它变成一个 USB 串口，开机日志从这里出去。
 // 没有 1.8 V 串口线时，接 Mac 的那根 USB-C 线就是串口线：Mac 上读 /dev/cu.usbmodem*。
 // 启动参数要加 console=ttyGS0,115200（install.sh 的 EXTRA）。代价：这时候 USB-C 不能接扩展坞。

@@ -54,7 +54,7 @@ fn new_code() -> std::io::Result<String> {
 fn say_code(code: &str) {
     // 只在开发者模式下记：QEMU 里的验收脚本从日志里读它。平时屏上才有。
     if qcore::dev_mode() {
-        eprintln!("[bt] 六位数 {code}");
+        eprintln!("[bt] code {code}");
     }
 }
 
@@ -73,7 +73,7 @@ async fn session(rx: &mut mpsc::UnboundedReceiver<Msg>, m: &Arc<Market>, h: &Mar
     let name = cfg.name.clone();
     let up = tokio::task::spawn_blocking(move || advertise(&irk, &name)).await;
     if let Err(e) = up.map_err(anyhow::Error::from).and_then(|r| r) {
-        eprintln!("[bt] 开不了：{e:#}");
+        eprintln!("[bt] cannot start: {e:#}");
         stop().await;
         return fail(h, "蓝牙开不了。细节在日志里。", "Bluetooth did not start. The log has the details.");
     }
@@ -92,7 +92,7 @@ async fn session(rx: &mut mpsc::UnboundedReceiver<Msg>, m: &Arc<Market>, h: &Mar
     let mut child = match spawned {
         Ok(s) => s.child,
         Err(e) => {
-            eprintln!("[bt] 起不来蓝牙进程 {}：{e:#}", cfg.command);
+            eprintln!("[bt] cannot start the Bluetooth process {}: {e:#}", cfg.command);
             stop().await;
             return fail(h, "蓝牙进程起不来。细节在日志里。", "The Bluetooth process did not start. The log has the details.");
         }
@@ -115,7 +115,7 @@ async fn session(rx: &mut mpsc::UnboundedReceiver<Msg>, m: &Arc<Market>, h: &Mar
     let _ = to_bt.send(json!({ "cmd": "code", "code": code }));
     say_code(&code);
     h.update(|v| v.site.code = code.clone());
-    eprintln!("[bt] 「网站」那一栏开了：在广播");
+    eprintln!("[bt] the Web tab is open: advertising");
     let mut lines = BufReader::new(stdout).lines();
     // 等人回答的那个：名字和包。
     let mut asking: Option<(String, Vec<u8>)> = None;
@@ -129,33 +129,33 @@ async fn session(rx: &mut mpsc::UnboundedReceiver<Msg>, m: &Arc<Market>, h: &Mar
                     if yes {
                         install(m, h, one, &to_bt, name, pkg);
                     } else {
-                        eprintln!("[bt] 人没让装 {name}");
+                        eprintln!("[bt] the person did not allow {name}");
                         let _ = to_bt.send(json!({ "cmd": "error", "code": Error::Declined as u8, "msg": "declined on the device" }));
                     }
                 }
             },
             line = lines.next_line() => {
                 let Ok(Some(line)) = line else {
-                    eprintln!("[bt] 蓝牙进程停了");
+                    eprintln!("[bt] the Bluetooth process stopped");
                     fail(h, "蓝牙进程停了。离开这一页再回来。", "The Bluetooth process stopped. Leave this page and come back.");
                     break;
                 };
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
                 match v["event"].as_str() {
-                    Some("ready") => eprintln!("[bt] 蓝牙进程在听了"),
-                    Some("error") => eprintln!("[bt] 蓝牙进程：{}", v["what"].as_str().unwrap_or("?")),
+                    Some("ready") => eprintln!("[bt] the Bluetooth process is listening"),
+                    Some("error") => eprintln!("[bt] Bluetooth process: {}", v["what"].as_str().unwrap_or("?")),
                     Some("connected") => {
-                        eprintln!("[bt] 有网页连上来了");
+                        eprintln!("[bt] a web page connected");
                         h.update(|v| { v.site.connected = true; v.site.opened = false; v.site.done = None; v.site.note.clear(); });
                     }
                     Some("gone") => {
-                        eprintln!("[bt] 网页断开了");
+                        eprintln!("[bt] the web page disconnected");
                         // 网页走了，不再问装不装。
                         asking = None;
                         h.update(|v| { v.site.connected = false; v.site.opened = false; v.site.ask = None; });
                     }
                     Some("hello") => {
-                        eprintln!("[bt] 网页给对了六位数");
+                        eprintln!("[bt] the web page sent the right code");
                         h.update(|v| v.site.opened = true);
                     }
                     Some("locked") => {
@@ -164,7 +164,7 @@ async fn session(rx: &mut mpsc::UnboundedReceiver<Msg>, m: &Arc<Market>, h: &Mar
                             Ok(c) => code = c,
                             Err(_) => break,
                         }
-                        eprintln!("[bt] 六位数错满了三次：换了一个");
+                        eprintln!("[bt] wrong code three times: new code");
                         say_code(&code);
                         let _ = to_bt.send(json!({ "cmd": "code", "code": code }));
                         h.update(|v| v.site.code = code.clone());
@@ -189,13 +189,13 @@ async fn session(rx: &mut mpsc::UnboundedReceiver<Msg>, m: &Arc<Market>, h: &Mar
     let _ = child.kill().await;
     writer.abort();
     stop().await;
-    eprintln!("[bt] 「网站」那一栏关了：广播撤了，控制器关了");
+    eprintln!("[bt] the Web tab is closed: advertising stopped, controller off");
 }
 
 /// 网页传齐了一个 app：验列表、找这一项、看要不要权限。要的话回给调的人去等回答。
 fn offer(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>, to_bt: &mpsc::UnboundedSender<Value>, v: &Value) -> Option<(String, Vec<u8>)> {
     let refuse = |e: Error, why: &str| {
-        eprintln!("[bt] 网页传来的不装：{why}");
+        eprintln!("[bt] not installed from the web page: {why}");
         let _ = to_bt.send(json!({ "cmd": "error", "code": e as u8, "msg": why }));
         None
     };
@@ -211,17 +211,17 @@ fn offer(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>, t
         };
         if seq > m.disk.seq() {
             if let Err(e) = m.take(&list, &sig) {
-                eprintln!("[bt] 网页给的列表不收：{e:#}");
+                eprintln!("[bt] refused the list from the web page: {e:#}");
                 return refuse(Error::List, "list signature is wrong");
             }
-            eprintln!("[bt] 收下了网页给的集市列表，seq {seq}");
+            eprintln!("[bt] took the market list from the web page, seq {seq}");
             show(m, h);
         }
     }
     let e = match m.installable(&name) {
         Ok(e) => e,
         Err(err) => {
-            eprintln!("[bt] {name} 装不了：{err:#}");
+            eprintln!("[bt] cannot install {name}: {err:#}");
             return refuse(Error::NotListed, "not in the list, or cannot be installed");
         }
     };
@@ -235,7 +235,7 @@ fn offer(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>, t
         Some(p) => e.permissions.adds_to(p),
     };
     if needs_ok {
-        eprintln!("[bt] {name} 要权限：等人在屏上按");
+        eprintln!("[bt] {name} asks for permissions: waiting for the person");
         let _ = to_bt.send(json!({ "cmd": "step", "step": WebStep::Ask as u8 }));
         h.update(|v| v.site.ask = Some(name.clone()));
         return Some((name, pkg));
@@ -265,7 +265,7 @@ fn install(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>,
             };
             let _ = t2.send(json!({ "cmd": "step", "step": w as u8 }));
         };
-        let r = m.install_bytes(&name, "蓝牙（网站）", pkg, &step).await;
+        let r = m.install_bytes(&name, "Bluetooth (the website)", pkg, &step).await;
         let ok = r.is_ok();
         match r {
             Ok(_) => {
@@ -273,7 +273,7 @@ fn install(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>,
                 h.update(|v| { v.site.done = Some(name.clone()); v.site.note.clear(); });
             }
             Err(e) => {
-                eprintln!("[bt] 装 {name} 没成：{e:#}");
+                eprintln!("[bt] {name} did not install: {e:#}");
                 let _ = to_bt.send(json!({ "cmd": "error", "code": Error::Install as u8, "msg": "install failed on the device" }));
                 fail(&h, "网页传来的没装上。细节在日志里。", "What the web page sent did not install. The log has the details.");
             }
@@ -289,17 +289,17 @@ fn advertise(irk: &[u8], name: &str) -> anyhow::Result<()> {
     use anyhow::Context;
     let mut k = [0u8; 16];
     k.copy_from_slice(irk);
-    let mg = qbt::mgmt::Mgmt::open().context("打不开 mgmt")?;
-    let idx = mg.first_index()?.context("没有蓝牙控制器")?;
+    let mg = qbt::mgmt::Mgmt::open().context("cannot open mgmt")?;
+    let idx = mg.first_index()?.context("there is no Bluetooth controller")?;
     let info = mg.info(idx)?;
-    eprintln!("[bt] 控制器 hci{idx}：地址 {}，版本 {}，厂商 {}", info.address_text(), info.version, info.manufacturer);
+    eprintln!("[bt] controller hci{idx}: address {}, version {}, manufacturer {}", info.address_text(), info.version, info.manufacturer);
     mg.advertise(idx, k, &qbt::adv_data(), &qbt::scan_rsp(name))?;
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
 fn advertise(_irk: &[u8], _name: &str) -> anyhow::Result<()> {
-    anyhow::bail!("只在 Linux 上有蓝牙")
+    anyhow::bail!("Bluetooth works on Linux only")
 }
 
 /// 断开一条连接。地址是蓝牙进程给的 12 位十六进制（内核原样的字节）。
@@ -307,15 +307,15 @@ fn advertise(_irk: &[u8], _name: &str) -> anyhow::Result<()> {
 fn disconnect(addr: &str, kind: u8) {
     let b: Vec<u8> = (0..addr.len() / 2).filter_map(|i| addr.get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
     let (Ok(a), 1 | 2) = (<[u8; 6]>::try_from(b.as_slice()), kind) else {
-        return eprintln!("[bt] 要断开的地址不对：{addr}");
+        return eprintln!("[bt] bad address to disconnect: {addr}");
     };
     let r = qbt::mgmt::Mgmt::open().map_err(qbt::mgmt::Fail::from).and_then(|mg| match mg.first_index()? {
         Some(idx) => mg.disconnect(idx, a, kind),
         None => Ok(()),
     });
     match r {
-        Ok(()) => eprintln!("[bt] 断开了一条连接"),
-        Err(e) => eprintln!("[bt] 断不开：{e}"),
+        Ok(()) => eprintln!("[bt] disconnected a link"),
+        Err(e) => eprintln!("[bt] cannot disconnect: {e}"),
     }
 }
 
@@ -335,7 +335,7 @@ async fn stop() {
         })
         .await;
         if let Ok(Err(e)) = r {
-            eprintln!("[bt] 关不了控制器：{e:#}");
+            eprintln!("[bt] cannot turn the controller off: {e:#}");
         }
     }
 }

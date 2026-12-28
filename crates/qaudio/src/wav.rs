@@ -6,7 +6,7 @@ use std::path::Path;
 /// 读一个 WAV，转成单声道 f32，重采样到 `rate`。
 pub fn read(path: impl AsRef<Path>, rate: u32) -> Result<Vec<f32>> {
     let mut r = hound::WavReader::open(&path)
-        .with_context(|| format!("读不了 {}", path.as_ref().display()))?;
+        .with_context(|| format!("cannot read {}", path.as_ref().display()))?;
     let spec = r.spec();
     let channels = spec.channels.max(1) as usize;
     let mono: Vec<f32> = match spec.sample_format {
@@ -37,7 +37,7 @@ pub fn write(path: impl AsRef<Path>, samples: &[f32], rate: u32) -> Result<()> {
         sample_format: hound::SampleFormat::Int,
     };
     let mut w = hound::WavWriter::create(&path, spec)
-        .with_context(|| format!("写不了 {}", path.as_ref().display()))?;
+        .with_context(|| format!("cannot write {}", path.as_ref().display()))?;
     for &s in samples {
         w.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16)?;
     }

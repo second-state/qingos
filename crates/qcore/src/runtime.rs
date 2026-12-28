@@ -135,7 +135,7 @@ impl Runtime {
 
     /// 让大脑开始听。只能调一次。app 自己联网等几样的日志也从这时开始。
     pub fn spawn(&mut self) -> JoinHandle<()> {
-        let mind = self.mind.take().expect("大脑已经在跑了");
+        let mind = self.mind.take().expect("the mind already runs");
         // 不是以人的名义做的事不过守门人，写日志（docs/adr/0022）。
         let log: Log = Arc::new(|s| eprintln!("[runtime] {s}"));
         tokio::spawn(log_app_network(self.bus.subscribe(), log.clone()));
@@ -175,7 +175,7 @@ async fn log_app_network(mut rx: tokio::sync::broadcast::Receiver<Event>, log: L
             continue;
         }
         last.insert(app.clone(), Instant::now());
-        log(format!("{app} 联网（{method}）"));
+        log(format!("{app} used the network ({method})"));
     }
 }
 
@@ -195,7 +195,7 @@ async fn voice_timing(mut rx: tokio::sync::broadcast::Receiver<Event>) {
                     let secs = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32();
                     let now = Instant::now();
                     eprintln!(
-                        "[voice] 说完到出声 {:.1} 秒：识别 {:.1}，想 {:.1}，合成第一段 {:.1}",
+                        "[voice] end of speech to first sound {:.1} s: recognize {:.1}, think {:.1}, synthesize the first part {:.1}",
                         secs(d, now),
                         secs(d, h),
                         secs(h, s),
@@ -224,9 +224,9 @@ async fn volume(bus: Bus, store: Arc<Store>, mut level: u32) {
             continue;
         }
         level = next;
-        eprintln!("[runtime] 音量 → {level}");
+        eprintln!("[runtime] volume → {level}");
         if let Err(e) = store.set_setting("audio.volume", &level.to_string()) {
-            eprintln!("[runtime] 存不了音量：{e:#}");
+            eprintln!("[runtime] cannot save the volume: {e:#}");
         }
         bus.emit(Event::Volume(level));
     }
@@ -242,7 +242,7 @@ async fn keep_listen_sound(bus: Bus, store: Arc<Store>) {
             _ => continue,
         };
         if let Err(e) = store.set_setting(crate::config::SETTING_LISTEN_SOUND, &value) {
-            eprintln!("[runtime] 存不了开始听的声音：{e:#}");
+            eprintln!("[runtime] cannot save the listen sound: {e:#}");
         }
     }
 }
@@ -292,11 +292,11 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
                     r => {
                         let why = match r {
                             Ok(Ok(Err(e))) => format!("{e:#}"),
-                            Err(_) => format!("{LIVE_WAIT:?} 没认完"),
+                            Err(_) => format!("not finished in {LIVE_WAIT:?}"),
                             Ok(Err(e)) => e.to_string(),
                             Ok(Ok(Ok(_))) => unreachable!(),
                         };
-                        eprintln!("[listen] 边听边认不成，整段再认：{why}");
+                        eprintln!("[listen] live recognition failed, recognizing the whole recording: {why}");
                         model.listen(&user, &wav).await
                     }
                 }
@@ -310,9 +310,9 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
             Err(e) => {
                 eprintln!("[listen] {e:#}");
                 let why = format!("{e:#}");
-                let msg = if why.contains("不会识别") {
+                let msg = if why.contains("cannot recognize speech") {
                     "识别还没接上，先打字或者点屏。"
-                } else if why.contains("连不上") || why.contains("没连上") || why.contains("解析不出") {
+                } else if crate::model::unreachable(&e) || ["cannot connect", "cannot resolve", "no connection in"].iter().any(|k| why.contains(k)) {
                     OFFLINE
                 } else {
                     NOT_HEARD
@@ -515,7 +515,7 @@ impl Phrases {
             .and_then(|_| std::fs::write(&tmp, wav))
             .and_then(|_| std::fs::rename(&tmp, &path));
         if let Err(e) = r {
-            eprintln!("[speak] 存不了这句的声音：{e}");
+            eprintln!("[speak] cannot save the sound of this sentence: {e}");
         }
     }
 }
@@ -531,7 +531,7 @@ async fn prepare_phrases(model: Arc<ModelService>, user: String, phrases: Phrase
         match model.speak(&user, text, &mut |b: &[u8]| whole.extend_from_slice(b)).await {
             Ok(()) => phrases.put(&id, text, &whole),
             Err(e) => {
-                eprintln!("[speak] 常说的几句先不存：{e:#}");
+                eprintln!("[speak] not saving the common sentences yet: {e:#}");
                 return;
             }
         }
@@ -568,7 +568,7 @@ impl WavPieces {
     fn finish(&mut self) -> Option<Vec<u8>> {
         if self.fmt.is_none() {
             if !self.buf.is_empty() {
-                eprintln!("[speak] 合成回的 WAV 读不出格式（{} 字节）", self.buf.len());
+                eprintln!("[speak] cannot read the format of the synthesized WAV ({} bytes)", self.buf.len());
             }
             return None;
         }
@@ -677,7 +677,7 @@ async fn log_app_clips(mut rx: tokio::sync::broadcast::Receiver<Event>, log: Log
             Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
         };
-        log(format!("{app} 录了一段话（{secs:.0} 秒）"));
+        log(format!("{app} recorded speech ({secs:.0} s)"));
     }
 }
 
@@ -690,7 +690,7 @@ async fn log_app_calls(mut rx: tokio::sync::broadcast::Receiver<Event>, log: Log
             _ => continue,
         };
         // 没收到过对方的声音（没人接、连不上）：通了 0 秒，写没打通。
-        log(if secs > 0.0 { format!("{app} 和{who}通了电话（{secs:.0} 秒）") } else { format!("{app} 给{who}打电话，没打通") });
+        log(if secs > 0.0 { format!("{app} had a call with {who} ({secs:.0} s)") } else { format!("{app} called {who}, no connection") });
     }
 }
 
@@ -731,7 +731,7 @@ async fn log_sticks(mut rx: tokio::sync::broadcast::Receiver<Event>, log: Log, i
         for app in ended {
             let Some((start, last)) = on.remove(&app) else { continue };
             let secs = (last - start).as_secs_f32().round();
-            log(format!("人用摇杆开了 {app}（{secs:.0} 秒）"));
+            log(format!("the person drove {app} with the stick ({secs:.0} s)"));
         }
     }
 }
@@ -753,7 +753,7 @@ fn drop_recording(wav: &std::path::Path) {
         let _ = std::fs::remove_file(old);
     }
     if crate::dev_mode() {
-        eprintln!("[listen] 开发者模式：这段录音留在 {}", wav.display());
+        eprintln!("[listen] developer mode: kept this recording in {}", wav.display());
         *last = Some(wav.to_path_buf());
     } else {
         let _ = std::fs::remove_file(wav);
@@ -782,7 +782,7 @@ mod tests {
         bus.emit(net("api.example.com"));
         bus.emit(Event::Quit);
         task.await.unwrap();
-        assert_eq!(*got.lock().unwrap(), vec!["family 联网（GET）".to_string()]);
+        assert_eq!(*got.lock().unwrap(), vec!["family used the network (GET)".to_string()]);
     }
 
     /// app 录的一段写日志：录成的写一行，「不发了」的不写。
@@ -797,7 +797,7 @@ mod tests {
         bus.emit(Event::Clip { id: 2, result: Err("不发了".into()) });
         bus.emit(Event::Quit);
         task.await.unwrap();
-        assert_eq!(*got.lock().unwrap(), vec!["family 录了一段话（8 秒）".to_string()]);
+        assert_eq!(*got.lock().unwrap(), vec!["family recorded speech (8 s)".to_string()]);
     }
 
     /// 摇杆：一次驾驶一行，中间的值不写；松开、没新值、全部停下都算完；停下时推着的，松手以后再推才算。
@@ -839,8 +839,8 @@ mod tests {
         task.await.unwrap();
         let got = got.lock().unwrap();
         assert_eq!(got.len(), 4, "松手再推，又能开");
-        assert_eq!(got[0], "人用摇杆开了 duck（1 秒）");
-        assert_eq!(got[1], "人用摇杆开了 duck（0 秒）");
+        assert_eq!(got[0], "the person drove duck with the stick (1 s)");
+        assert_eq!(got[1], "the person drove duck with the stick (0 s)");
     }
 
     /// 流式的 WAV：头里的长度是占位的最大值，字节一小块一小块来。切出来的每段都是完整的 WAV，帧不切开，数据一个不少。

@@ -1,0 +1,16 @@
+# 只给验收用的产品配置：自己查更新指到宿主机上的假服务（ADR 0080 第 6 条）。image/console-switch-test.sh、image/dev-unlock-test.sh 用它。
+#   MACHINE=handheld PRODUCT=update ARCH=arm64 image/docker/build.sh
+# 假服务只记设备来取了什么、回 404：验的是查没查，不是装。
+
+[update]
+url = "http://10.0.2.2:8792/updates"
+product = "qingtest"
+machine = "handheld"
+version = "1.0.0"
+channel = "stable"
+
+# 开发者模式（docs/adr/0084）：屏上没有开关，用口令开。image/dev-unlock-test.sh 用它。
+# 口令是 qingtest-dev-unlock：只给验收用，真产品的口令不进仓库。
+[dev]
+screen = false
+unlock = "sha256:349d2552f91fac680b1aabfe9d50f1a1e58a03d22ca49c666584b8fc797f1107"

@@ -3,6 +3,7 @@ name = "qbody"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "擎 · 身体接口：帧、消息、心跳。运行时和运动进程都用，不带异步库"
 
 [dependencies]

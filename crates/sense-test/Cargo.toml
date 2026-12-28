@@ -3,6 +3,7 @@ name = "sense-test"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "感知信号的测试 app：把收到的感知信号记下来（docs/adr/0066）"
 
 [lib]

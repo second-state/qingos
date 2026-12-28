@@ -26,12 +26,12 @@ pub fn run_on(fd: std::os::unix::io::RawFd) -> Result<()> {
     use std::process::{Command, Stdio};
 
     if !Path::new(SHELL).is_file() {
-        bail!("没有 {SHELL}：开发盘没挂上");
+        bail!("no {SHELL}: the developer disk is not mounted");
     }
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: 两个出参是有效的 int；名字、termios、窗口大小都不要。
     if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) } < 0 {
-        return Err(std::io::Error::last_os_error()).context("开不了伪终端");
+        return Err(std::io::Error::last_os_error()).context("cannot open a pseudo terminal");
     }
     // SAFETY: openpty 刚给的两个描述符，归这里管。
     let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
@@ -75,7 +75,7 @@ pub fn run_on(fd: std::os::unix::io::RawFd) -> Result<()> {
         Ok(c) => c,
         Err(e) => {
             restore(fd, tty, &saved);
-            return Err(e).context("shell 起不来");
+            return Err(e).context("cannot start the shell");
         }
     };
 
@@ -134,5 +134,5 @@ fn restore(fd: std::os::unix::io::RawFd, tty: bool, saved: &libc::termios) {
 
 #[cfg(not(unix))]
 pub fn run() -> Result<()> {
-    bail!("这台机器上没有 shell")
+    bail!("this computer has no shell")
 }

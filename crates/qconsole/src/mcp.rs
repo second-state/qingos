@@ -36,7 +36,7 @@ pub async fn serve(deps: &Deps, req: &Request, sock: &mut TcpStream) -> Result<(
         "initialize" => {
             let peer = sock.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
             let client = params["clientInfo"]["name"].as_str().unwrap_or("?");
-            eprintln!("[console] MCP 的入口有人连进来：{client}，从 {peer}");
+            eprintln!("[console] {client} opened the MCP entry from {peer}");
             let want = params["protocolVersion"].as_str().unwrap_or("");
             let version = PROTOCOLS.iter().find(|p| **p == want).unwrap_or(&PROTOCOLS[0]);
             result(id, json!({

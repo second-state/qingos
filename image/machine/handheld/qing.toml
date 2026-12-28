@@ -1,5 +1,5 @@
 # 参考机型 handheld：掌机，只在 QEMU 里跑（ADR 0047）。照机型 game（RG 34XXSP）的硬件，不带产品的东西。
-# 给系统功能的验收用：没有触摸、十字键选按钮、整屏 app、集市、附近、卡上的游戏和 Wi‑Fi（image/game-test.sh 这几个）。
+# 给系统功能的验收用：没有触摸、十字键选按钮、整屏 app、集市、附近、卡上的游戏（image/game-test.sh 这几个）。
 #   MACHINE=handheld ARCH=arm64 image/docker/build.sh
 #   QING_SCREEN=720x480 ARCH=arm64 image/run.sh      # 屏和真机一样大；键盘当按键（键位见 crates/qscreen/src/input.rs）
 # 没有触摸，麦克风是插上的（R 键当说话键 R2）：十字键选按钮，A 按，B 回；菜单键（QEMU 里是 Esc）在游戏里叠上菜单层，在别处回家。
@@ -43,6 +43,7 @@ mic_plug = true                      # 麦克风是插上的（真机只有 USB 
 silence_secs = 0.9                   # 停 0.9 秒才算说完：说「把飞船……改快一点」时句中常停，0.5 会切断
 command = "/bin/qaudio"
 alsa = "auto"
+idle_close_secs = 5                  # 静音 5 秒就关播放端，有声音再开（ADR 0091）
 memory_mb = 64
 
 [screen]
@@ -50,6 +51,8 @@ enabled = true
 device = "/dev/dri/card0"
 form = "handheld"                    # 掌机：像素画法开着时一个点放大 2 倍（Form::pixel_size）
 front_secs = 45
+off_secs = 300                       # 5 分钟没人碰就息屏、停下整屏 app；插着充电线不息（ADR 0091）
+lid_wifi_off = true                  # 合盖 10 秒断 Wi‑Fi，打开再连（ADR 0091）
 home = "full"                        # 家只列整屏 app（ADR 0031）
 tabs = false                         # 不画「家 / 设置」那排入口：屏矮。设置在家的最下面一行，B 回家
 settings = ["system", "wifi", "apps"] # 设置首页只列这三项：没有麦克风，用不到 agent、模型、权限、记忆；家固定，没有版面和家在哪
@@ -67,6 +70,7 @@ enabled = true
 listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<设备地址>/，口令印在串口上
 code = ""
 keys = true              # 没有确认键：不可逆的事从控制台的 A/B/C 确认
+# default_on = false     # 有控制台，开机不监听：人在设置 → 系统里打开（ADR 0080）。验收脚本要控制台，参考机型开着
 
 # 蓝牙（ADR 0081）：只用低功耗蓝牙，从网站装。设置 → 系统里开，默认关；集市的「网站」那一栏开着时才广播。
 # QEMU 里没有蓝牙：image/bt-test.sh 用 rg34xxsp 的内核（带 vhci）和一个假的控制器验。
@@ -76,5 +80,3 @@ keys = true              # 没有确认键：不可逆的事从控制台的 A/B/
 [card]
 dir = ["games", "游戏"]
 ext = "qpk"                         # 系统的扩展名，不写也是它。VibePlay 的机型写 vp
-# 卡根目录上的 wifi.toml（ssid、password 两行）：没键盘，在电脑上写好，插卡开机就连。
-wifi = "wifi.toml"

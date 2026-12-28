@@ -3,7 +3,7 @@
 # crates/qbrowser/Cargo.toml 里写的是跟主干，不钉提交（dragon 12-11 定）。所以同一份 QingOS，不同时候出的镜像里 Gloria 可能不一样：
 # 这里把用的提交号打出来，发版前照旧跑 image/weblogin-test.sh。
 # 发版时设 GLORIA_REV=<提交>：用验收验过的那个提交，主干后来动了也不跟。
-# Gloria 现在是私有仓库：要用开发机上的 git 账号取，容器里没有。image/docker/build.sh 进容器之前调它，
+# Gloria 12-25 公开了。照旧在本机取，不在容器里取：image/docker/build.sh 进容器之前调它，
 # image/build.sh 编 qbrowser 时把依赖指到这份上。连不上网时用上次取的。
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -15,14 +15,14 @@ rm -f "$FIFO" "$OUT/monitor.sock" "$OUT/qmp.sock"; mkfifo "$FIFO"
 exec 3>"$FIFO"
 stopped=; gone=
 for i in $(seq 120); do
-  [ -z "$stopped" ] && grep -q "不喂看门狗了" "$LOG" 2>/dev/null && stopped=$(date +%s)
+  [ -z "$stopped" ] && grep -q "watchdog feed stopped" "$LOG" 2>/dev/null && stopped=$(date +%s)
   if ! kill -0 $Q 2>/dev/null; then gone=$(date +%s); break; fi
   sleep 1
 done
 kill $Q 2>/dev/null; exec 3>&-; rm -f "$FIFO"
-sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -aE "看门狗|qinit · PID 1" | head -5
+sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -aE "watchdog|qinit · PID 1" | head -5
 if [ -z "$stopped" ] || [ -z "$gone" ]; then echo "== 没重启（停喂了吗：${stopped:-没有}），看 $LOG"; exit 1; fi
-if grep -aqE "reboot: Restarting|Kernel panic|运行时说" "$LOG"; then echo "== QEMU 退了，可是是软件重启或者崩了，看 $LOG"; exit 1; fi
+if grep -aqE "reboot: Restarting|Kernel panic|the runtime asks" "$LOG"; then echo "== QEMU 退了，可是是软件重启或者崩了，看 $LOG"; exit 1; fi
 d=$((gone - stopped))
 if [ "$d" -lt 18 ] || [ "$d" -gt 35 ]; then echo "== 停喂 $d 秒后才退，和超时对不上，看 $LOG"; exit 1; fi
 echo "== 停喂 $d 秒后硬件重启了"

@@ -27,28 +27,28 @@ boot() {
   rm -f "$FIFO" "$LOG"; mkfifo "$FIFO"
   ( QING_TOUCH=0 QING_STATE=$STATE QING_MIC=/usr/share/qing/test/wake.wav ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
   exec 3>"$FIFO"
-  check "音频进程就绪" wait_for "[audio] 就绪" 400
+  check "音频进程就绪" wait_for "[audio] ready" 400
   if [ -n "$1" ]; then
-    wait_for "秒亮灯" 60
+    wait_for "light on after" 60
     printf '%s\n' "$1" >&3
-    check "静音了" wait_for "静音开关 开" 30
+    check "静音了" wait_for "mute switch on" 30
   fi
-  check "唤醒词的模型载好了" wait_for "唤醒词「文森特卡索」的模型载好了" 120
+  check "唤醒词的模型载好了" wait_for "loaded the model for wake word \"文森特卡索\"" 120
 }
 halt() { printf '/quit\n' >&3; wait_for "Power down" 60; kill $Q 2>/dev/null; exec 3>&-; }
 trap 'kill $Q 2>/dev/null; exec 3>&-; rm -f "$FIFO" "$STATE"' EXIT
 
 echo "== 不按键，录音里说了唤醒词"
 boot ""
-check "音频进程认到了" wait_for "[audio] 认到唤醒词「文森特卡索」" 120
-check "运行时收到 Wake(唤醒词)" wait_for "听到：唤醒词" 10
-check "接着录下了后面的话" wait_for "[audio] 录了" 60
+check "音频进程认到了" wait_for "[audio] heard the wake word \"文森特卡索\"" 120
+check "运行时收到 Wake(唤醒词)" wait_for "woken by the wake word" 10
+check "接着录下了后面的话" wait_for "[audio] recorded" 60
 halt
 
 echo "== 按 C 静音，再放一遍"
 boot "/c"
-check "录音放完了" wait_for "[audio] 当麦克风的文件放完了" 120
-check "静音时不认" bash -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -qF '认到唤醒词'"
+check "录音放完了" wait_for "[audio] the file that stands in for the microphone ended" 120
+check "静音时不认" bash -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -qF 'heard the wake word'"
 halt
 
 [ -z "$fail" ] && echo "== 全部通过" || { echo "== 有失败，看 $LOG"; exit 1; }

@@ -24,8 +24,8 @@ const MAX_FETCHES: usize = 32;
 pub enum Cmd {
     Open(String),
     Size { w: u32, h: u32, scale: f32 },
-    Tap { x: f32, y: f32 },
-    Scroll { dy: f32 },
+    /// `phase` 是 start、move、end、cancel。
+    Touch { x: f32, y: f32, phase: &'static str },
     Text(String),
     Blur,
     Back,
@@ -70,8 +70,7 @@ impl Browser {
         let head = match c {
             Cmd::Open(url) => json!({ "op": "open", "url": url }),
             Cmd::Size { w, h, scale } => json!({ "op": "size", "w": w, "h": h, "scale": scale }),
-            Cmd::Tap { x, y } => json!({ "op": "tap", "x": x, "y": y }),
-            Cmd::Scroll { dy } => json!({ "op": "scroll", "dy": dy }),
+            Cmd::Touch { x, y, phase } => json!({ "op": "touch", "x": x, "y": y, "phase": phase }),
             Cmd::Text(value) => json!({ "op": "text", "value": value }),
             Cmd::Blur => json!({ "op": "blur" }),
             Cmd::Back => json!({ "op": "back" }),
@@ -104,15 +103,15 @@ pub fn start(cfg: &BrowserCfg, fonts: &[String], en: bool, web: qnet::web::Web, 
         pass_fd: None,
         confine: Some(crate::isolate::Confine { rw: vec![], ro, view: false }),
     })
-    .with_context(|| format!("起不来浏览器进程 {}", cfg.command))?;
+    .with_context(|| format!("cannot start the browser process {}", cfg.command))?;
     // 运行时是 root 却没隔离上：内存的上限没设上。网页能要多少内存由它自己定，没有上限就不开。
     // 开发机上运行时不是 root，照旧不隔离地跑。
     if !isolated && cfg!(target_os = "linux") && nix::unistd::geteuid().is_root() {
         let _ = child.start_kill();
-        return Err(anyhow!("浏览器进程的内存上限没设上，不开"));
+        return Err(anyhow!("cannot set the memory limit of the browser process, not starting it"));
     }
-    let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("没有 stdin"))?;
-    let stdout = child.stdout.take().ok_or_else(|| anyhow!("没有 stdout"))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+    let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     if let Some(err) = child.stderr.take() {
         tokio::spawn(async move {
             let mut lines = BufReader::new(err).lines();
@@ -143,17 +142,17 @@ pub fn start(cfg: &BrowserCfg, fonts: &[String], en: bool, web: qnet::web::Web, 
                 _ = &mut stopped => break None,
             };
             match n {
-                Ok(0) | Err(_) => break Some("浏览器进程退出了".to_string()),
+                Ok(0) | Err(_) => break Some("the browser process exited".to_string()),
                 Ok(_) => {}
             }
             let Ok(head) = serde_json::from_str::<Value>(&line) else { continue };
             let len = head["len"].as_u64().unwrap_or(0) as usize;
             if len > MAX_FRAME {
-                break Some("浏览器进程交来的东西太大".to_string());
+                break Some("the browser process sent too much data".to_string());
             }
             let mut body = vec![0u8; len];
             if out.read_exact(&mut body).await.is_err() {
-                break Some("浏览器进程退出了".to_string());
+                break Some("the browser process exited".to_string());
             }
             let text = |k: &str| head[k].as_str().unwrap_or_default().to_string();
             match head["ev"].as_str() {
@@ -169,7 +168,7 @@ pub fn start(cfg: &BrowserCfg, fonts: &[String], en: bool, web: qnet::web::Web, 
                         }
                     };
                     if fetches.len() >= MAX_FETCHES || body.len() > MAX_POST {
-                        say(json!({ "ev": "error", "what": "太多，或者太大" }), Vec::new());
+                        say(json!({ "ev": "error", "what": "too many requests, or too large" }), Vec::new());
                         continue;
                     }
                     let headers = head["headers"].as_array().map(|a| a.iter().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect()).unwrap_or_default();

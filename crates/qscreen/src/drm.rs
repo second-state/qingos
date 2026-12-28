@@ -164,7 +164,7 @@ fn ioctl<T>(fd: i32, req: libc::c_ulong, arg: &mut T, what: &str) -> Result<()> 
     // SAFETY: 结构体布局按内核头文件摆的，fd 是打开的 DRM 设备。
     let r = unsafe { libc::ioctl(fd, req as _, arg as *mut T) };
     if r < 0 {
-        bail!("{what}：{}", std::io::Error::last_os_error());
+        bail!("{what}: {}", std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -198,7 +198,7 @@ impl Screen {
             .read(true)
             .write(true)
             .open(path)
-            .with_context(|| format!("打不开 {path}"))?;
+            .with_context(|| format!("cannot open {path}"))?;
         let fd = file.as_raw_fd();
         let mut nothing = 0u32;
         let _ = ioctl(fd, DRM_IOCTL_SET_MASTER, &mut nothing, "SET_MASTER");
@@ -215,7 +215,7 @@ impl Screen {
         res.count_encoders = 0;
         ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &mut res, "GETRESOURCES")?;
         if connectors.is_empty() || crtcs.is_empty() {
-            bail!("{path} 上没有接口");
+            bail!("{path} has no connector");
         }
 
         // 找一个接着屏的 connector，拿它第一个（首选）模式。
@@ -269,7 +269,7 @@ impl Screen {
             break;
         }
         let Some((connector_id, crtc_id, mode)) = picked else {
-            bail!("{path} 上没有接着的屏");
+            bail!("{path} has no connected screen");
         };
         let (width, height) = (mode.hdisplay as u32, mode.vdisplay as u32);
 
@@ -312,7 +312,7 @@ impl Screen {
                 )
             };
             if map == libc::MAP_FAILED {
-                bail!("mmap：{}", std::io::Error::last_os_error());
+                bail!("mmap: {}", std::io::Error::last_os_error());
             }
             bufs.push(Buf {
                 fb_id: fb.fb_id,
@@ -322,7 +322,7 @@ impl Screen {
         }
         let bufs: [Buf; 2] = match bufs.try_into() {
             Ok(b) => b,
-            Err(_) => bail!("buffer 没凑够"),
+            Err(_) => bail!("not enough buffers"),
         };
 
         let mut s = Screen {

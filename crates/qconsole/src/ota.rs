@@ -11,7 +11,11 @@
 //! 网址下面要有 SHA256SUMS（`sha256sum Image initramfs.cpio.gz ...` 的输出），列到的文件都拿、都校验。
 //! 还要有 SHA256SUMS.sig：清单的 Ed25519 签名（base64）。镜像里放着认哪几把公钥（/etc/qing-ota/*.pub），
 //! 签名对不上就不装。私钥只在出包的人手上（`qing ota keygen`、`qing ota sign`），不进仓库、不进镜像。
+//!
+//! 清单里还要列一个 `VERSION` 文件：包是哪一版。不在开发者模式下，只装比这台新的（ADR 0080 第 5 条）。
+//! `VERSION` 不写进槽。
 
+use qcore::said::{both, Explain};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -38,13 +42,13 @@ pub fn load_keys(dir: &Path) -> Vec<Vec<u8>> {
 pub fn verify(sums: &[u8], sig_b64: &str, keys: &[Vec<u8>]) -> Result<()> {
     use ring::signature::{UnparsedPublicKey, ED25519};
     if keys.is_empty() {
-        bail!("这台设备没有升级公钥（{KEYS_DIR}），不能在线升级");
+        bail!(both(format!("this device has no update public key ({KEYS_DIR}), it cannot update"), format!("这台设备没有升级公钥（{KEYS_DIR}），不能在线升级")));
     }
-    let sig = qcore::card::base64_decode(sig_b64.trim()).context("签名不是 base64")?;
+    let sig = qcore::card::base64_decode(sig_b64.trim()).said(|| both("the signature is not base64", "签名不是 base64"))?;
     if keys.iter().any(|k| UnparsedPublicKey::new(&ED25519, k).verify(sums, &sig).is_ok()) {
         Ok(())
     } else {
-        bail!("清单的签名不对：不是认的那几把私钥签的，或者清单被改过")
+        bail!(both("the signature of the file list is wrong: no known key made it, or the list was changed", "清单的签名不对：不是认的那几把私钥签的，或者清单被改过"))
     }
 }
 
@@ -52,21 +56,21 @@ pub fn verify(sums: &[u8], sig_b64: &str, keys: &[Vec<u8>]) -> Result<()> {
 pub fn keygen() -> Result<(Vec<u8>, Vec<u8>)> {
     use ring::signature::{Ed25519KeyPair, KeyPair};
     let rng = ring::rand::SystemRandom::new();
-    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| anyhow::anyhow!("生成不了钥匙"))?;
-    let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| anyhow::anyhow!("钥匙读不回来"))?;
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| anyhow::anyhow!("cannot make a key"))?;
+    let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| anyhow::anyhow!("cannot read the key back"))?;
     Ok((pkcs8.as_ref().to_vec(), pair.public_key().as_ref().to_vec()))
 }
 
 /// 私钥（PKCS#8）对应的公钥。出发布的人用它验自己上一次签的清单。
 pub fn public_of(pkcs8: &[u8]) -> Result<Vec<u8>> {
     use ring::signature::KeyPair;
-    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| anyhow::anyhow!("私钥读不了（要 PKCS#8 的 Ed25519）"))?;
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| anyhow::anyhow!("cannot read the private key (must be PKCS#8 Ed25519)"))?;
     Ok(pair.public_key().as_ref().to_vec())
 }
 
 /// 用私钥（PKCS#8）签一份清单，返回 base64。
 pub fn sign(sums: &[u8], pkcs8: &[u8]) -> Result<String> {
-    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| anyhow::anyhow!("私钥读不了（要 PKCS#8 的 Ed25519）"))?;
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| anyhow::anyhow!("cannot read the private key (must be PKCS#8 Ed25519)"))?;
     Ok(qcore::card::base64_encode(pair.sign(sums).as_ref()))
 }
 
@@ -129,8 +133,9 @@ pub fn boot_kind(esp: &Path) -> Option<BootKind> {
     }
 }
 
-/// 进度发到总线上（`Notice`，来源「升级」），屏上画。
-pub(crate) fn progress(bus: &qcore::Bus, text: String) {
+/// 进度发到总线上（`Notice`，来源「升级」），屏上画：`text` 是中文，屏照它认走到哪步。日志写英文那句。
+pub(crate) fn progress(bus: &qcore::Bus, log: String, text: String) {
+    println!("[ota] {log}");
     bus.emit(qcore::Event::Notice {
         source: "升级".into(),
         text,
@@ -138,20 +143,54 @@ pub(crate) fn progress(bus: &qcore::Bus, text: String) {
 }
 
 /// 控制台推的升级（开发用）：网址下面是 SHA256SUMS 和它的签名。返回该说给人听的话。
-pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
-    progress(bus, "取清单".into());
+pub async fn upgrade(url: &str, bus: &qcore::Bus, mine: Option<&str>, any_version: bool) -> Result<String> {
+    progress(bus, "getting the file list".into(), "取清单".into());
     let url = url.trim().trim_end_matches('/');
-    let sums = String::from_utf8(get_bytes(&format!("{url}/SHA256SUMS")).await?).context("SHA256SUMS 不是文本")?;
+    let sums = String::from_utf8(get_bytes(&format!("{url}/SHA256SUMS")).await?).said(|| both("SHA256SUMS is not text", "SHA256SUMS 不是文本"))?;
     let sig = get_bytes(&format!("{url}/SHA256SUMS.sig"))
         .await
-        .context("没有签名（SHA256SUMS.sig）：不装")?;
+        .said(|| both("no signature (SHA256SUMS.sig): not installed", "没有签名（SHA256SUMS.sig）：不装"))?;
     verify(sums.as_bytes(), &String::from_utf8_lossy(&sig), &load_keys(Path::new(KEYS_DIR)))?;
-    progress(bus, "清单的签名对".into());
-    let wants = parse_sums(&sums)?
+    progress(bus, "the signature of the file list is good".into(), "清单的签名对".into());
+    let mut files = parse_sums(&sums)?;
+    // 包是哪一版：签过名的清单里列着 VERSION 的校验和，所以版本也是签过的。
+    let Some(at) = files.iter().position(|(n, _)| n == VERSION_FILE) else {
+        bail!(both(format!("the package has no {VERSION_FILE}, its version is unknown: not installed"), format!("包里没有 {VERSION_FILE}，不知道是哪一版：不装")));
+    };
+    let (name, sha256) = files.remove(at);
+    let want = Want { url: format!("{url}/{name}"), name, sha256, size: None };
+    let bytes = get_bytes(&want.url).await?;
+    check_file(&want, &bytes)?;
+    let version = String::from_utf8_lossy(&bytes).trim().to_string();
+    check_version(&version, mine, any_version)?;
+    progress(bus, format!("the package is {version}"), format!("包是 {version}"));
+    let wants = files
         .into_iter()
         .map(|(name, sha256)| Want { url: format!("{url}/{name}"), name, sha256, size: None })
         .collect();
     install(wants, bus).await
+}
+
+/// 升级包里写版本的文件。
+pub const VERSION_FILE: &str = "VERSION";
+
+/// 包的版本 `version` 能不能装到版本是 `mine` 的这台上。比法和自己查更新一样（[`crate::release::newer`]）。
+/// `mine` 是镜像的 `[update] version`；没写是 `None`，这台不知道自己是哪一版，比不了：不装。
+/// `any_version`（开发者模式）：开发的人要退回旧的版本，什么版本都装。
+pub fn check_version(version: &str, mine: Option<&str>, any_version: bool) -> Result<()> {
+    if version.is_empty() || version.len() > 64 || version.contains(char::is_whitespace) {
+        bail!(both(format!("{VERSION_FILE} does not have a version number: not installed"), format!("{VERSION_FILE} 里不是一个版本号：不装")));
+    }
+    if any_version {
+        return Ok(());
+    }
+    let Some(mine) = mine else {
+        bail!(both("this image has no [update] version, so the device does not know its version: it installs only in developer mode", "这台的镜像没写 [update] version，不知道自己是哪一版：不在开发者模式下不装"));
+    };
+    if !crate::release::newer(version, mine) {
+        bail!(both(format!("the package is {version}, not newer than {mine} on this device: not installed (an older or equal version needs developer mode)"), format!("包是 {version}，不比这台的 {mine} 新：不装（不在开发者模式下不能装旧的或一样的版本）")));
+    }
+    Ok(())
 }
 
 /// 取一个网址的原样字节（签名签的是原样字节）。
@@ -160,7 +199,7 @@ pub(crate) async fn get_bytes(url: &str) -> Result<Vec<u8>> {
         .get(url)
         .send()
         .await
-        .with_context(|| format!("取 {url}"))?
+        .with_context(|| format!("get {url}"))?
         .error_for_status()
         .with_context(|| url.to_string())?
         .bytes()
@@ -180,7 +219,7 @@ pub struct Want {
 /// 下载、校验，全对了才写进另一个槽，再改启动的顺序。签名由调用的人验过。
 pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
     let Some((place, kind)) = boot_place() else {
-        bail!("没挂启动分区（{ESP} 下没有 loader/entries、boot.scr、qing/qing.scr），这台机器不能这样升级");
+        bail!(both(format!("the boot partition is not mounted ({ESP} has no loader/entries, boot.scr or qing/qing.scr), this device cannot update this way"), format!("没挂启动分区（{ESP} 下没有 loader/entries、boot.scr、qing/qing.scr），这台机器不能这样升级")));
     };
     let esp = place.as_path();
     // U-Boot：先看环境在不在、读不读得出。没有就不下载：写好槽也切不过去。
@@ -206,12 +245,12 @@ pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
     let total = wants.len();
     let mut got_files: Vec<(String, Vec<u8>)> = Vec::new();
     for (i, w) in wants.iter().enumerate() {
-        progress(bus, format!("下载 {}（{} / {total}）", w.name, i + 1));
+        progress(bus, format!("downloading {} ({} / {total})", w.name, i + 1), format!("下载 {}（{} / {total}）", w.name, i + 1));
         let bytes = client
             .get(&w.url)
             .send()
             .await
-            .with_context(|| format!("取 {}", w.name))?
+            .with_context(|| format!("get {}", w.name))?
             .error_for_status()
             .with_context(|| w.name.clone())?
             .bytes()
@@ -227,29 +266,30 @@ pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
     };
     match (kind, uboot_env) {
         (BootKind::Kexec, _) => {
-            write_uboot_slot(esp, &other, &got_files).context("用户盘写不了（没有状态盘时它是只读的）")?;
-            progress(bus, format!("改启动的顺序，下次开机先试槽 {other}"));
+            write_uboot_slot(esp, &other, &got_files).said(|| both("cannot write the user disk (it is read-only when there is no state disk)", "用户盘写不了（没有状态盘时它是只读的）"))?;
+            progress(bus, format!("changing the boot order, the next start tries slot {other}"), format!("改启动的顺序，下次开机先试槽 {other}"));
             switch_kexec(esp, &other, &slot)?;
         }
         (BootKind::QingScr, _) => {
             // 码客龙：槽是启动分区上的 qing/a/、qing/b/，数据盘也在里面（跟着槽走）。
             write_uboot_slot(&esp.join("qing"), &other, &got_files)?;
-            progress(bus, format!("下次开机先试槽 {other}"));
+            progress(bus, format!("the next start tries slot {other}"), format!("下次开机先试槽 {other}"));
             switch_qing_scr(&esp.join("qing"), &other)?;
         }
         (BootKind::UBoot, Some(env)) => {
             write_uboot_slot(esp, &other, &got_files)?;
-            progress(bus, format!("改启动的顺序，下次开机先试槽 {other}"));
+            progress(bus, format!("changing the boot order, the next start tries slot {other}"), format!("改启动的顺序，下次开机先试槽 {other}"));
             switch_uboot(esp, env, &other, &slot)?;
         }
         _ => {
             write_systemd_slot(esp, &other, &got_files)?;
-            progress(bus, format!("写启动项，下次开机进槽 {other}"));
+            progress(bus, format!("writing the boot entry, the next start uses slot {other}"), format!("写启动项，下次开机进槽 {other}"));
             switch_systemd_boot(esp, &slot, &other, names.iter().any(|(n, _)| n.ends_with(".dtb")))?;
         }
     }
     nix_sync();
 
+    println!("[ota] update ready: {total} files written to slot {other}, the next start tries it, after three failed starts the device goes back to slot {slot}");
     Ok(format!(
         "升级写好了：{total} 个文件进了槽 {other}，下次开机试它，三次起不来就退回槽 {slot}"
     ))
@@ -258,12 +298,12 @@ pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
 fn check_file(w: &Want, bytes: &[u8]) -> Result<()> {
     if let Some(size) = w.size {
         if bytes.len() as u64 != size {
-            bail!("{} 大小不对：要 {size}，拿到 {}", w.name, bytes.len());
+            bail!(both(format!("wrong size of {}: expected {size}, got {}", w.name, bytes.len()), format!("{} 大小不对：要 {size}，拿到 {}", w.name, bytes.len())));
         }
     }
     let got = hex(&Sha256::digest(bytes));
     if !got.eq_ignore_ascii_case(&w.sha256) {
-        bail!("{} 校验不对：要 {}，拿到 {got}", w.name, w.sha256);
+        bail!(both(format!("wrong checksum of {}: expected {}, got {got}", w.name, w.sha256), format!("{} 校验不对：要 {}，拿到 {got}", w.name, w.sha256)));
     }
     Ok(())
 }
@@ -272,7 +312,7 @@ fn check_file(w: &Want, bytes: &[u8]) -> Result<()> {
 fn check_names(files: &[(String, String)], kind: BootKind) -> Result<()> {
     for (n, _) in files {
         if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") {
-            bail!("清单里有奇怪的文件名：{n}");
+            bail!(both(format!("the file list has a bad file name: {n}"), format!("清单里有奇怪的文件名：{n}")));
         }
     }
     // kexec 的板子：内核、设备树、第一段引导在 boot.img 里，系统在 rootfs.cpio.gz 里。
@@ -282,7 +322,7 @@ fn check_names(files: &[(String, String)], kind: BootKind) -> Result<()> {
     };
     for want in need {
         if !files.iter().any(|(n, _)| n == want) {
-            bail!("清单里没有 {want}");
+            bail!(both(format!("the file list does not have {want}"), format!("清单里没有 {want}")));
         }
     }
     Ok(())
@@ -291,9 +331,9 @@ fn check_names(files: &[(String, String)], kind: BootKind) -> Result<()> {
 /// kexec 的板子：环境文件是文字的，出厂系统里的选槽脚本读它、减次数。
 fn switch_kexec(dir: &Path, other: &str, slot: &str) -> Result<()> {
     let path = dir.join(qbootenv::text::FILE);
-    let mut env = qbootenv::text::read(&path).with_context(|| format!("读不了 {}", path.display()))?;
+    let mut env = qbootenv::text::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
     env.try_next(other, slot);
-    qbootenv::text::write(&path, &env).with_context(|| format!("写不了 {}", path.display()))
+    qbootenv::text::write(&path, &env).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// SHA256SUMS 的每一行：散列、文件名。
@@ -319,8 +359,8 @@ fn read_uboot_env(esp: &Path) -> Result<qbootenv::Env> {
     let store = qbootenv::Store::find(esp);
     match store.read() {
         Ok(Ok(env)) => Ok(env),
-        Ok(Err(e)) => bail!("{store} 读不出来（{e}）：重启一次，让 boot.scr 重新存一份，再升级"),
-        Err(e) => bail!("没有 {store}（{e}）：boot.scr 第一次开机会存它，重启一次再升级"),
+        Ok(Err(e)) => bail!(both(format!("cannot read {store} ({e}): restart once so that boot.scr saves it again, then update"), format!("{store} 读不出来（{e}）：重启一次，让 boot.scr 重新存一份，再升级"))),
+        Err(e) => bail!(both(format!("there is no {store} ({e}): boot.scr saves it at the first start. Restart once, then update"), format!("没有 {store}（{e}）：boot.scr 第一次开机会存它，重启一次再升级"))),
     }
 }
 
@@ -328,13 +368,13 @@ fn read_uboot_env(esp: &Path) -> Result<qbootenv::Env> {
 fn check_uboot_files(files: &[(String, String)], env: &qbootenv::Env) -> Result<()> {
     let has = |n: &str| files.iter().any(|(f, _)| f == n);
     if !has("Image") {
-        bail!("清单里没有 Image");
+        bail!(both("the file list does not have Image", "清单里没有 Image"));
     }
     let Some(fdt) = env.get("FDT_FILE").filter(|f| !f.is_empty()) else {
-        bail!("U-Boot 的环境里没有 FDT_FILE：不知道这台用哪份设备树");
+        bail!(both("the U-Boot environment has no FDT_FILE: the device tree of this device is unknown", "U-Boot 的环境里没有 FDT_FILE：不知道这台用哪份设备树"));
     };
     if !has(fdt) {
-        bail!("清单里没有这台用的设备树 {fdt}");
+        bail!(both(format!("the file list does not have the device tree of this device, {fdt}"), format!("清单里没有这台用的设备树 {fdt}")));
     }
     Ok(())
 }
@@ -343,12 +383,12 @@ fn check_uboot_files(files: &[(String, String)], env: &qbootenv::Env) -> Result<
 fn write_uboot_slot(esp: &Path, other: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
     let dir = esp.join(other);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).with_context(|| format!("清不掉 {}", dir.display()))?;
+        std::fs::remove_dir_all(&dir).with_context(|| format!("cannot clear {}", dir.display()))?;
     }
-    std::fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     for (name, bytes) in files {
         let path = dir.join(name);
-        qcore::write_atomic(&path, bytes, None).with_context(|| format!("写不了 {}", path.display()))?;
+        qcore::write_atomic(&path, bytes, None).with_context(|| format!("cannot write {}", path.display()))?;
     }
     Ok(())
 }
@@ -357,22 +397,22 @@ fn write_uboot_slot(esp: &Path, other: &str, files: &[(String, Vec<u8>)]) -> Res
 fn switch_uboot(esp: &Path, mut env: qbootenv::Env, other: &str, slot: &str) -> Result<()> {
     env.try_next(other, slot);
     let store = qbootenv::Store::find(esp);
-    store.write(&env).with_context(|| format!("写不了 {store}"))
+    store.write(&env).with_context(|| format!("cannot write {store}"))
 }
 
 /// systemd-boot：内核、initramfs、设备树进启动分区的 qing/<槽>/；数据盘进状态盘的 slot-<槽>/（启动分区小，还和出厂系统共用）。
 fn write_systemd_slot(esp: &Path, other: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
     let dir = esp.join("qing").join(other);
-    std::fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     for (name, bytes) in files {
         let target_dir: PathBuf = if name == "qing-data.squashfs" {
             PathBuf::from(format!("/var/qing/slot-{other}"))
         } else {
             dir.clone()
         };
-        std::fs::create_dir_all(&target_dir).with_context(|| format!("建不了 {}", target_dir.display()))?;
+        std::fs::create_dir_all(&target_dir).with_context(|| format!("cannot create {}", target_dir.display()))?;
         let path = target_dir.join(name);
-        qcore::write_atomic(&path, bytes, None).with_context(|| format!("写不了 {}", path.display()))?;
+        qcore::write_atomic(&path, bytes, None).with_context(|| format!("cannot write {}", path.display()))?;
     }
     Ok(())
 }
@@ -383,7 +423,7 @@ const QING_SCR_FILES: [&str; 3] = ["Image", "initramfs.cpio.gz", "k1-musepi-pro.
 fn check_qing_scr_files(files: &[(String, String)]) -> Result<()> {
     for want in QING_SCR_FILES {
         if !files.iter().any(|(f, _)| f == want) {
-            bail!("清单里没有 {want}");
+            bail!(both(format!("the file list does not have {want}"), format!("清单里没有 {want}")));
         }
     }
     Ok(())
@@ -394,7 +434,7 @@ fn check_qing_scr_files(files: &[(String, String)]) -> Result<()> {
 fn switch_qing_scr(dir: &Path, other: &str) -> Result<()> {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let path = dir.join("next");
-    qcore::write_atomic(&path, format!("{other} {secs}").as_bytes(), None).with_context(|| format!("写不了 {}", path.display()))
+    qcore::write_atomic(&path, format!("{other} {secs}").as_bytes(), None).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// systemd-boot：照着现在这个槽的启动项写一份新槽的，带三次机会，默认进新槽。
@@ -438,10 +478,10 @@ pub fn boot_factory_next() -> Result<String> {
     if boot_kind(esp) == Some(BootKind::QingScr) {
         let _rw = EspWritable::new(BootKind::QingScr)?;
         qcore::write_atomic(&esp.join("qing/mode"), b"0", None)?;
-        return Ok("出厂系统（qing/mode 改成了 0）".into());
+        return Ok("factory system (qing/mode is 0 now)".into());
     }
     let entries: Vec<String> = std::fs::read_dir(esp.join("loader/entries"))
-        .with_context(|| format!("没挂启动分区（{ESP}/loader/entries）"))?
+        .said(|| both(format!("the boot partition is not mounted ({ESP}/loader/entries)"), format!("没挂启动分区（{ESP}/loader/entries）")))?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
@@ -459,7 +499,7 @@ fn factory_conf(conf: &str, entries: &[String]) -> Result<(String, String)> {
         .filter(|n| n.ends_with(".conf") && !n.starts_with("qing-"))
         .max_by(|a, b| version_cmp(a, b))
         .cloned()
-        .context("启动分区上没有出厂系统的启动项")?;
+        .said(|| both("the boot partition has no boot entry for the factory system", "启动分区上没有出厂系统的启动项"))?;
     let mut lines: Vec<&str> = conf.lines().filter(|l| !l.trim_start().starts_with("default ")).collect();
     let line = format!("default {entry}");
     lines.push(&line);
@@ -553,7 +593,7 @@ impl EspWritable {
         if kind == BootKind::QingScr {
             return Ok(EspWritable(false));
         }
-        esp_remount(false).context("启动分区换不成可写")?;
+        esp_remount(false).said(|| both("cannot make the boot partition writable", "启动分区换不成可写"))?;
         Ok(EspWritable(true))
     }
 }
@@ -563,7 +603,7 @@ impl Drop for EspWritable {
         nix_sync();
         if self.0 {
             if let Err(e) = esp_remount(true) {
-                eprintln!("[ota] 启动分区换不回只读：{e}");
+                eprintln!("[ota] cannot make the boot partition read-only again: {e}");
             }
         }
     }
@@ -599,6 +639,23 @@ fn nix_sync() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn package_must_be_newer_unless_developer_mode() {
+        use super::check_version;
+        let mine = Some("1.2.0");
+        assert!(check_version("1.2.1", mine, false).is_ok());
+        let e = check_version("1.1.9", mine, false).unwrap_err().to_string();
+        assert!(e.contains("not newer than 1.2.0"), "{e}");
+        assert!(check_version("1.2.0", mine, false).is_err(), "一样的版本也不装");
+        assert!(check_version("1.2.0-beta.1", mine, false).is_err(), "预发布比正式的旧");
+        assert!(check_version("1.1.9", mine, true).is_ok(), "开发者模式下能退回");
+        assert!(check_version("", mine, true).is_err());
+        assert!(check_version("1.3 .0", mine, false).is_err());
+        let e = check_version("9.9.9", None, false).unwrap_err().to_string();
+        assert!(e.contains("no [update] version"), "镜像不知道自己的版本：不装 {e}");
+        assert!(check_version("0.0.1", None, true).is_ok(), "开发者模式下照装");
+    }
+
     use super::*;
 
     #[test]
@@ -631,7 +688,7 @@ mod tests {
         verify(sums, &sig, &[other.clone(), pk.clone()]).unwrap();
         assert!(verify(b"abd  Image\n", &sig, &[pk.clone()]).is_err(), "清单改了一个字");
         assert!(verify(sums, &sig, &[other]).is_err(), "不认的钥匙");
-        assert!(verify(sums, &sig, &[]).unwrap_err().to_string().contains("没有升级公钥"));
+        assert!(verify(sums, &sig, &[]).unwrap_err().to_string().contains("no update public key"));
         assert!(verify(sums, "不是base64", &[pk]).is_err());
     }
 
@@ -744,8 +801,8 @@ mod tests {
     #[test]
     fn uboot_upgrade_refuses_without_saved_env() {
         let esp = scratch("noenv");
-        assert!(read_uboot_env(&esp).unwrap_err().to_string().contains("重启一次"));
+        assert!(read_uboot_env(&esp).unwrap_err().to_string().contains("estart once"));
         std::fs::write(esp.join(UBOOT_ENV), vec![0u8; 0x10000]).unwrap();
-        assert!(read_uboot_env(&esp).unwrap_err().to_string().contains("重启一次"));
+        assert!(read_uboot_env(&esp).unwrap_err().to_string().contains("estart once"));
     }
 }

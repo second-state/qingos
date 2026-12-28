@@ -85,7 +85,7 @@ fn start() {
                     Ok(s) => break s,
                     Err(e) => {
                         if !std::mem::replace(&mut said, true) {
-                            eprintln!("[lan] 开不了组播（{e}），过一会儿再试");
+                            eprintln!("[lan] cannot open multicast ({e}), trying again later");
                         }
                         std::thread::sleep(Duration::from_secs(5));
                     }
@@ -124,11 +124,11 @@ pub(crate) fn send(app: &str, payload: &[u8]) -> bool {
     let Some(sock) = guard.as_ref() else { return false };
     match sock.send_to(&pack(me(), app, payload), SocketAddrV4::new(GROUP, port())) {
         Ok(_) => {
-            eprintln!("[lan] {app} 发了 {} 字节", payload.len());
+            eprintln!("[lan] {app} sent {} bytes", payload.len());
             true
         }
         Err(e) => {
-            eprintln!("[lan] {app} 发 {} 字节没发出去：{e}", payload.len());
+            eprintln!("[lan] {app} could not send {} bytes: {e}", payload.len());
             false
         }
     }

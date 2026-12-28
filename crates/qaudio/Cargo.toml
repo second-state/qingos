@@ -3,6 +3,7 @@ name = "qaudio"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "擎 · 音频进程：开始的信号之后断句、放声音，本机认唤醒词。纯 Rust。识别和合成由运行时的模型服务做"
 
 [[bin]]

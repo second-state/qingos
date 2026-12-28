@@ -22,9 +22,11 @@ echo "== 编 color（wasm，再编成 arm64 的本机码）"
 cargo build --release --quiet --target wasm32-unknown-unknown -p full-color || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
-mkdir -p "$STATE_DIR/apps/color/bin"
+mkdir -p "$STATE_DIR/apps/color/.native"
+# 这里编的本机码放在设备放本机码的地方（.native/），当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 cp crates/full-color/app.toml "$STATE_DIR/apps/color/"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_color.wasm "$STATE_DIR/apps/color/bin/color.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_color.wasm "$STATE_DIR/apps/color/.native/color.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
@@ -79,9 +81,9 @@ PY
 
 echo "== 屏 720×480"
 boot 720x480
-check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
-! clean | grep "color 起不来" >/dev/null; check "color 起来了" test $? -eq 0
+check "开机" wait_for "type a sentence" 150
+code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+! clean | grep "cannot start color" >/dev/null; check "color 起来了" test $? -eq 0
 curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d '{"app":"color"}' "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/full"
 sleep 2
 shot a
@@ -100,8 +102,8 @@ quit
 
 echo "== 屏 480×320"
 boot 480x320
-check "开机" wait_for "它在等你说话" 150
-check "color 起不来，日志说清原因" wait_for "color 起不来，跳过：color 装不上：要 640×480 的屏（清单的 frame），这台的屏是 480×320" 3
+check "开机" wait_for "type a sentence" 150
+check "color 起不来，日志说清原因" wait_for "cannot start color, skipped: cannot install color: it needs a 640×480 screen (frame in the manifest), this screen is 480×320" 3
 clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
 quit
 if [ -z "$fail" ]; then echo "== 真彩画面在 QEMU 里对上了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $LOG 和 $SHOTS"; exit 1; fi

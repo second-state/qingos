@@ -13,11 +13,11 @@ pub async fn lookup_a(name: &str, server: Ipv4Addr, timeout: Duration) -> Result
     let query = build(id, name)?;
     sock.send_to(&query, SocketAddrV4::new(server, 53))
         .await
-        .with_context(|| format!("发不到 DNS {server}"))?;
+        .with_context(|| format!("cannot send to DNS {server}"))?;
     let mut buf = vec![0u8; 1500];
     let (n, _) = tokio::time::timeout(timeout, sock.recv_from(&mut buf))
         .await
-        .map_err(|_| anyhow::anyhow!("DNS {server} 没回"))??;
+        .map_err(|_| anyhow::anyhow!("no reply from DNS {server}"))??;
     parse(&buf[..n], id)
 }
 
@@ -29,7 +29,7 @@ fn build(id: u16, name: &str) -> Result<Vec<u8>> {
     p.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
     for label in name.trim_end_matches('.').split('.') {
         if label.is_empty() || label.len() > 63 {
-            bail!("名字不合法：{name}");
+            bail!("bad name: {name}");
         }
         p.push(label.len() as u8);
         p.extend_from_slice(label.as_bytes());
@@ -60,7 +60,7 @@ fn skip_name(b: &[u8], mut i: usize) -> Option<usize> {
 
 /// 在 `me`:53 上答 DNS：什么名字的 A 记录都是 `me`，别的类型答没有。不返回。
 pub async fn answer_all(me: Ipv4Addr) -> Result<()> {
-    let sock = UdpSocket::bind(SocketAddrV4::new(me, 53)).await.context("DNS 绑不上 53 端口")?;
+    let sock = UdpSocket::bind(SocketAddrV4::new(me, 53)).await.context("DNS cannot bind to port 53")?;
     let mut buf = vec![0u8; 512];
     loop {
         let (n, from) = sock.recv_from(&mut buf).await?;
@@ -91,28 +91,28 @@ fn answer(q: &[u8], me: Ipv4Addr) -> Option<Vec<u8>> {
 
 fn parse(b: &[u8], id: u16) -> Result<Vec<Ipv4Addr>> {
     if u16_at(b, 0) != Some(id) {
-        bail!("DNS 回复的 id 不对");
+        bail!("the ID of the DNS reply does not match");
     }
     let flags = u16_at(b, 2).unwrap_or(0);
     let rcode = flags & 0x000F;
     if rcode == 3 {
-        bail!("域名不存在");
+        bail!("the domain name does not exist");
     }
     if rcode != 0 {
-        bail!("DNS 出错（rcode {rcode}）");
+        bail!("DNS error (rcode {rcode})");
     }
     let qd = u16_at(b, 4).unwrap_or(0) as usize;
     let an = u16_at(b, 6).unwrap_or(0) as usize;
     let mut i = 12;
     for _ in 0..qd {
-        i = skip_name(b, i).context("问题段坏了")? + 4;
+        i = skip_name(b, i).context("the question section is damaged")? + 4;
     }
     let mut ips = Vec::new();
     for _ in 0..an {
-        i = skip_name(b, i).context("回答段坏了")?;
-        let rtype = u16_at(b, i).context("回答段坏了")?;
-        let rdlen = u16_at(b, i + 8).context("回答段坏了")? as usize;
-        let data = b.get(i + 10..i + 10 + rdlen).context("回答段坏了")?;
+        i = skip_name(b, i).context("the answer section is damaged")?;
+        let rtype = u16_at(b, i).context("the answer section is damaged")?;
+        let rdlen = u16_at(b, i + 8).context("the answer section is damaged")? as usize;
+        let data = b.get(i + 10..i + 10 + rdlen).context("the answer section is damaged")?;
         if rtype == 1 && rdlen == 4 {
             ips.push(Ipv4Addr::new(data[0], data[1], data[2], data[3]));
         }
@@ -163,6 +163,6 @@ mod tests {
         let mut r = build(7, "nope.invalid").unwrap();
         r[2] = 0x81;
         r[3] = 0x83;
-        assert!(parse(&r, 7).unwrap_err().to_string().contains("不存在"));
+        assert!(parse(&r, 7).unwrap_err().to_string().contains("does not exist"));
     }
 }

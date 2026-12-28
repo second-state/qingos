@@ -60,9 +60,9 @@ mon() { python3 image/monitor.py "$MON" "$1" >/dev/null; }
 key() { for k in "$@"; do mon "sendkey $k"; sleep 0.5; done; }
 shot() { rm -f "$SHOTS/$1.ppm"; mon "screendump $PWD/$SHOTS/$1.ppm"; for _ in $(seq 20); do [ -s "$SHOTS/$1.ppm" ] && break; sleep 0.2; done; }
 # 日志里最后一个六位数，放到网页拿的地方。
-give_code() { clean | grep -o '\[bt\] 六位数 [0-9]\{6\}' | tail -1 | awk '{print $3}' > "$WEB/site/code"; [ -s "$WEB/site/code" ]; }
+give_code() { clean | grep -o '\[bt\] code [0-9]\{6\}' | tail -1 | awk '{print $3}' > "$WEB/site/code"; [ -s "$WEB/site/code" ]; }
 
-check "开机" wait_for "它在等你说话\|口令 [0-9]\{4\}" 150
+check "开机" wait_for "type a sentence" 150
 check "假的控制器起来了" wait_for "\[bt-fake\] 控制器起来了" 30
 
 echo "== 没开蓝牙：「网站」一栏不广播"
@@ -70,55 +70,53 @@ echo "== 没开蓝牙：「网站」一栏不广播"
 key down up up x; sleep 3
 key left x; sleep 2
 shot 1-off
-check "蓝牙关着：没开广播" bash -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q '「网站」那一栏开了'"
+check "蓝牙关着：没开广播" bash -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q '\[bt\] the Web tab is open'"
 
 echo "== 设置 → 系统里开蓝牙"
 key z z z; key down up x; sleep 2          # 设置：进来时没有选中框
 key down x; sleep 2                        # 第一下选中「系统」
 shot 2-system
-# 系统页 720×480 上分四页，蓝牙在第四页第一行。第一页能按的：两个语言、重启、关机，第五个是「下一页」。
-# 翻页以后没有选中框：第一下 down 选「上一页」，第二下「下一页」。
-key down down down down down x; sleep 1
-key down down x; sleep 1
-key down down x; sleep 1
-key down x; sleep 1
+# 系统页 720×480 上一页两行：一、语言、电源；二、app 自动更新、版本；三、设备、时区；四、控制台、蓝牙。
+# 翻页以后没有选中框，往下一格是第一个能按的。第一页往下五格是「下一页」，第二页三格（先是开关、「上一页」），第三页两格。
+# 第四页往下两格是蓝牙的开关。
+key ${BT_KEYS:-down down down down down x down down down x down down x down down x}; sleep 1
 shot 3-system-on
 
 echo "== 集市的「网站」一栏"
 key z z z; key down up up x; sleep 3
 key left x
-check "开了广播" wait_for "\[bt\] 「网站」那一栏开了：在广播" 30
+check "开了广播" wait_for "\[bt\] the Web tab is open: advertising" 30
 check "内核开了广播" wait_for "\[bt-fake\] 内核开了广播" 20
-check "控制器只有低功耗、用会变的地址" wait_for "\[bt\] 控制器 hci0" 5
-check "蓝牙进程用普通用户听上了 ATT" wait_for "\[bt\] 蓝牙进程在听了" 10
+check "控制器只有低功耗、用会变的地址" wait_for "\[bt\] controller hci0" 5
+check "蓝牙进程用普通用户听上了 ATT" wait_for "\[bt\] the Bluetooth process is listening" 10
 check "屏上有六位数" give_code
 shot 4-site
 
 echo "== 网页那头"
 check "假网页连上了，找到了服务" wait_for "\[bt-fake\] ok 连上了，找到了服务" 60
 check "六位数错满三次：连接断了" wait_for "\[bt-fake\] ok 六位数错满三次：连接断了" 90
-check "运行时断开了错满的连接" wait_for "\[bt\] 断开了一条连接" 5
-check "屏上换了六位数" wait_for "\[bt\] 六位数错满了三次：换了一个" 5
+check "运行时断开了错满的连接" wait_for "\[bt\] disconnected a link" 5
+check "屏上换了六位数" wait_for "\[bt\] wrong code three times: new code" 5
 sleep 1; check "新的六位数" give_code
 check "又连上了" wait_for "\[bt-fake\] ok 又连上了" 90
 check "错的六位数不收" wait_for "\[bt-fake\] ok 错的六位数不收" 30
 check "六位数对了" wait_for "\[bt-fake\] ok 六位数对了" 30
-check "收下了网页带来的列表" wait_for "\[bt\] 收下了网页给的集市列表，seq 2" 60
-check "装了 web1（从 .wasm 编）" wait_for "\[market\] 装了 web1 1.0.0.*走的蓝牙（网站）" 120
+check "收下了网页带来的列表" wait_for "\[bt\] took the market list from the web page, seq 2" 60
+check "装了 web1（从 .wasm 编）" wait_for "\[market\] installed web1 1.0.0.*through Bluetooth (the website)" 120
 check "网页收到了每一步和「装好了」" wait_for "\[bt-fake\] ok 带着列表传了 web1，装好了" 10
 shot 5-web1
 check "sha256 对不上列表的 bad 不装" wait_for "\[bt-fake\] ok sha256 对不上列表的不装" 60
 check "asks 要权限：等人按" wait_for "\[bt-fake\] 等人在掌机上按「安装」" 60
 sleep 2; shot 6-ask
 key x
-check "按了 A，asks 装上" wait_for "\[market\] 装了 asks 1.0.0.*走的蓝牙（网站）" 120
+check "按了 A，asks 装上" wait_for "\[market\] installed asks 1.0.0.*through Bluetooth (the website)" 120
 check "网页看到要权限的也装好了" wait_for "\[bt-fake\] ok 要权限的 asks：人按了「安装」才装" 10
 check "假网页做完了" wait_for "\[bt-fake\] 全部做完" 10
 sleep 1; shot 7-done
 
 echo "== 回家：关蓝牙"
 key z; sleep 2
-check "回家：广播撤了，控制器关了" wait_for "\[bt\] 「网站」那一栏关了" 20
+check "回家：广播撤了，控制器关了" wait_for "\[bt\] the Web tab is closed" 20
 # 假网页最后还连着：关电时内核先断开它，原因 0x15 是「对方关电了」。
 check "关电：连着的网页断开了" wait_for "\[bt-fake\] 内核断开了连接，原因 0x15" 10
 

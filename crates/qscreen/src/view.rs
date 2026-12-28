@@ -1,7 +1,7 @@
 //! 把状态流变成 qui 的元素树。三个入口，四个设置页，七种卡。
 //! 这里只决定"画什么、点了做什么"，不碰像素。
 
-use crate::{button_of, first_sentence, Form, PlaceReq, Shown, UpdateReq, View, WifiReq};
+use crate::{button_of, first_sentence, Form, LoginAsk, PlaceReq, Shown, UpdateReq, View, WifiKind, WifiReq};
 use qcore::layout::{Layout, Look, Node, Rest, Shade, Slot, SysBlock};
 use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
@@ -13,7 +13,7 @@ use std::time::Instant;
 
 pub(crate) mod chat;
 mod design;
-mod en;
+pub(crate) mod en;
 pub(crate) mod market;
 pub(crate) mod pages;
 pub(crate) mod projects;
@@ -46,9 +46,13 @@ pub enum Sys {
     PowerAsk {
         until: Instant,
     },
-    /// 开发机推来一个新 app（控制台 /api/apps/push，ADR 0034）：问人装不装。到 `until` 没人按算不装。
+    /// 电脑上装来一个 app（推送、控制台从网址装，ADR 0034、ADR 0080 第 9 条）：问人装不装。到 `until` 没人按算不装。
     InstallAsk {
         title: String,
+        /// 名字底下那句：从哪来、要什么权限（[`install_note`]）。
+        note: String,
+        /// 换掉已装的同名 app：标题说「更新」。
+        update: bool,
         until: Instant,
     },
     /// 写好了的新版在人空着时问（[`update_ask_tick`]）：现在重启还是取消。到 `until` 没人按收起，不算取消。
@@ -311,6 +315,9 @@ pub enum Act {
     /// 「Wi‑Fi 要网页登录」：开浏览器去登录页（ADR 0079）。
     WebOpen,
     WebClose,
+    /// 要网页登录的弹窗（ADR 0079 第 20 条）：以后再说、重连再试。
+    LoginLater,
+    LoginRetry,
     WebBack,
     /// 点在网页上。位置不在这里：屏照点中区算出来，直接交给浏览器。
     WebTap,
@@ -338,6 +345,12 @@ pub enum Act {
     Reset(bool),
     /// 系统页的开发者模式开关：第一次点问一句，确定了改开关再重启。false 是取消。
     Dev(bool),
+    /// 系统页的控制台开关：true 开始监听，false 马上停（ADR 0080 第 1 条）。存进设置。
+    Console(bool),
+    /// 系统页「自动升级」的开关（ADR 0080 第 6 条）。存进设置。
+    AutoUpdate(bool),
+    /// 系统页「app 自动更新」的开关：集市里不加权限的更新自己装（ADR 0080 第 6 条）。存进设置。
+    AutoMarket(bool),
     /// 按电源键之后的「关机」。false 是取消。
     PowerOff(bool),
     /// 系统页的「关机」：和按电源键一样，先问一句。
@@ -404,7 +417,9 @@ pub fn menu_key(v: &mut View, bus: &Bus) {
         act(v, Act::Tab(Tab::Settings), bus, None);
         v.focus = None;
     } else {
-        v.tab = Tab::Home;
+        // 集市、项目页开在家这一栏上：只设 tab 等于没动，要像 B 退到底一样关掉它们（12-14 真机上详情页按 M 不动）。
+        act(v, Act::Home, bus, None);
+        v.focus = None;
     }
 }
 
@@ -430,22 +445,41 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 act(v, Act::WifiScan, bus, store);
             }
             // 进系统页就查一次更新：一进来就看得到有没有新版。查过的不再查，人可以点「检查」。
-            if p == Page::System && v.update.latest.is_none() && v.update.note.is_empty() {
+            // 关了自动升级不查（ADR 0080 第 6 条）：人点「检查」才查。
+            if p == Page::System && v.auto_update && v.update.latest.is_none() && v.update.note.is_empty() {
                 act(v, Act::Update(UpdateReq::Check), bus, store);
             }
         }
         Act::WifiOpen => {
+            if v.wifi.ask.take().is_some() {
+                v.wifi.ask_later = true;
+            }
             v.tab = Tab::Settings;
             act(v, Act::Page(Page::Wifi), bus, store);
         }
-        Act::WebOpen => {
-            v.web = crate::WebView { can: true, on: true, loading: true, ..Default::default() };
-            (v.web_req)(crate::WebReq::Open);
-        }
+        Act::WebOpen => web_open(v),
         Act::WebClose => {
             v.web.on = false;
             (v.web_req)(crate::WebReq::Close);
+            // 登录成了是运行时关的，不走这里。
+            if v.wifi.login {
+                v.wifi.ask = Some(LoginAsk::Failed);
+            }
         }
+        Act::LoginLater => {
+            v.wifi.ask = None;
+            v.wifi.ask_later = true;
+        }
+        Act::LoginRetry => match v.wifi.current.clone() {
+            Some((ssid, _)) => {
+                v.wifi.ask = Some(LoginAsk::Retry);
+                v.wifi.busy = Some(joining(&ssid));
+                v.wifi.note.clear();
+                (v.wifi_req)(WifiReq::Rejoin);
+            }
+            // 走的是有线：没有 Wi‑Fi 可重连，只重开登录页。
+            None => web_open(v),
+        },
         Act::WebBack => (v.web_req)(crate::WebReq::Back),
         Act::WebTap => {}
         Act::ModelOpen => {
@@ -473,8 +507,13 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::WifiPick(ssid) => {
-            v.entry = Some(Entry::wifi(&ssid));
             v.note.clear();
+            // 没有密码的不出键盘，直接连。
+            if v.wifi.nearby.iter().any(|n| n.ssid == ssid && n.kind == WifiKind::Open) {
+                join_wifi(v, ssid, String::new());
+            } else {
+                v.entry = Some(Entry::wifi(&ssid));
+            }
         }
         Act::Open { app, ref_ } => {
             // app 给这个 ref 交过页：开页，不开卡（ADR 0009）。
@@ -544,7 +583,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 v.text_step = n;
                 if let Some(s) = store {
                     if let Err(e) = s.set_setting(pages::SETTING_TEXT_STEP, &n.to_string()) {
-                        eprintln!("[screen] 存字号：{e:#}");
+                        eprintln!("[screen] cannot save the text size: {e:#}");
                     }
                 }
             }
@@ -557,7 +596,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 *cur = n;
                 if let Some(s) = store {
                     if let Err(e) = s.set_setting(key, &n.to_string()) {
-                        eprintln!("[screen] 存字和版面：{e:#}");
+                        eprintln!("[screen] cannot save the text and the layout: {e:#}");
                     }
                 }
             }
@@ -600,7 +639,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Rotate(n) => {
             if let Some(s) = store {
                 if let Err(e) = s.set_setting(crate::SETTING_ROTATE, &n.to_string()) {
-                    eprintln!("[screen] 存转向：{e:#}");
+                    eprintln!("[screen] cannot save the rotation: {e:#}");
                 }
             }
             v.rotate_saved = (n != v.rotate).then_some(n);
@@ -608,7 +647,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Appearance(a) => {
             if let Some(s) = store {
                 if let Err(e) = s.set_setting(crate::SETTING_APPEARANCE, a.name()) {
-                    eprintln!("[screen] 存外观：{e:#}");
+                    eprintln!("[screen] cannot save the appearance: {e:#}");
                 }
             }
             v.appearance = a;
@@ -618,7 +657,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             // 存进设置，马上换：屏上的字、app 的名字、整屏 app 问到的语言。不用重启。
             if let Some(s) = store {
                 if let Err(e) = s.set_setting(qcore::config::SETTING_LANGUAGE, code) {
-                    eprintln!("[screen] 存语言：{e:#}");
+                    eprintln!("[screen] cannot save the language: {e:#}");
                 }
             }
             v.lang = code.to_string();
@@ -666,7 +705,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.factory_ask = false;
             match (v.factory)() {
                 Ok(_) => bus.emit(Event::Reboot),
-                Err(e) => v.note = pick(format!("回不了出厂系统：{e:#}"), format!("Could not go to the factory system: {e:#}")),
+                Err(e) => v.note = pick(format!("回不了出厂系统：{}", qcore::said::zh(&e)), format!("Could not go to the factory system: {e:#}")),
             }
         }
         Act::Reset(false) => v.reset_ask = false,
@@ -675,17 +714,42 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.reset_ask = false;
             match (v.reset)() {
                 Ok(()) => bus.emit(Event::Reboot),
-                Err(e) => v.note = pick(format!("恢复出厂没成：{e:#}"), format!("Factory reset failed: {e:#}")),
+                Err(e) => v.note = pick(format!("恢复出厂没成：{}", qcore::said::zh(&e)), format!("Factory reset failed: {e:#}")),
             }
         }
         Act::Dev(false) => v.dev_ask = false,
+        // 产品关了屏上的开关（docs/adr/0084 第 2 条）：关着时不能从屏上开，只能用开发者口令叫出这句问话。
+        Act::Dev(true) if !v.dev_ask && !v.dev_screen => {}
         Act::Dev(true) if !v.dev_ask => v.dev_ask = true,
         Act::Dev(true) => {
             v.dev_ask = false;
             match (v.dev_set)(!v.dev) {
                 Ok(()) => bus.emit(Event::Reboot),
-                Err(e) => v.note = pick(format!("改不了开发者模式：{e:#}"), format!("Could not change developer mode: {e:#}")),
+                Err(e) => v.note = pick(format!("改不了开发者模式：{}", qcore::said::zh(&e)), format!("Could not change developer mode: {e:#}")),
             }
+        }
+        Act::Console(on) => match (v.console_set)(on) {
+            Ok(url) => {
+                if let Some(c) = v.console.as_mut() {
+                    c.on = on;
+                    if !url.is_empty() {
+                        c.url = url;
+                    }
+                }
+            }
+            Err(e) => v.note = pick(format!("控制台没开成：{}", qcore::said::zh(&e)), format!("Could not change the console: {e:#}")),
+        },
+        Act::AutoUpdate(on) => {
+            if let Some(Err(e)) = store.map(|s| s.set_switch(qcore::config::SETTING_UPDATE_AUTO, on)) {
+                eprintln!("[screen] cannot save the automatic update setting: {e:#}");
+            }
+            v.auto_update = on;
+        }
+        Act::AutoMarket(on) => {
+            if let Some(Err(e)) = store.map(|s| s.set_switch(qcore::config::SETTING_MARKET_AUTO, on)) {
+                eprintln!("[screen] cannot save the automatic app update setting: {e:#}");
+            }
+            v.auto_market = on;
         }
         Act::Layout(r) => {
             // 存进设置：空串是明确要通用家，盖过镜像和清单的建议；有就存「哪个 app 的哪个版面」，画的时候去清单取。
@@ -695,7 +759,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     None => s.set_setting(qcore::layout::SETTING, ""),
                 };
                 if let Err(e) = res {
-                    eprintln!("[screen] 存版面：{e:#}");
+                    eprintln!("[screen] cannot save the layout: {e:#}");
                 }
             }
             v.layout = r.and_then(|r| r.resolve(&qcore::apps::AppDirs::default()));
@@ -721,23 +785,23 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Revoke(id) => {
             if let Some(s) = store {
                 if let Err(e) = s.revoke(id, "screen:touch") {
-                    eprintln!("[screen] 收回权限：{e:#}");
+                    eprintln!("[screen] cannot remove the permission: {e:#}");
                 }
             }
         }
         Act::LanProbe(name, off) => {
             if let Some(s) = store {
                 if let Err(e) = s.set_setting(&qcore::apps::probe_setting_key(&name), if off { "off" } else { "on" }) {
-                    eprintln!("[screen] 存探本网段的开关：{e:#}");
+                    eprintln!("[screen] cannot save the network probe switch: {e:#}");
                 }
             }
             qcore::apps::set_probe_off(&name, off);
-            eprintln!("[probe] {name} {}", if off { "人关掉了探本网段" } else { "人打开了探本网段" });
+            eprintln!("[probe] {name} {}", if off { "the person turned off the local network probe" } else { "the person turned on the local network probe" });
         }
         Act::Forget(id) => {
             if let Some(s) = store {
                 if let Err(e) = s.forget_id(id) {
-                    eprintln!("[screen] 忘记：{e:#}");
+                    eprintln!("[screen] cannot forget: {e:#}");
                 }
             }
         }
@@ -849,11 +913,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                         v.note = pick(format!("口令要 8 到 63 个字符，现在是 {n} 个。"), format!("The password needs 8 to 63 characters. It has {n}."));
                         return;
                     }
+                    let ssid = ssid.clone();
                     v.entry = None;
                     v.note.clear();
-                    v.wifi.busy = Some(pick(format!("在连 {ssid}…"), format!("Joining {ssid}…")));
-                    v.wifi.note.clear();
-                    (v.wifi_req)(WifiReq::Join { ssid: ssid.clone(), psk });
+                    join_wifi(v, ssid, psk);
                     return;
                 }
             };
@@ -870,7 +933,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     v.entry = None;
                     v.note = pick(format!("后端 {name} 存好了"), format!("Backend {name} saved"));
                 }
-                Some(Err(err)) => v.note = format!("{err:#}"),
+                Some(Err(err)) => v.note = qcore::said::pick(&err, en::en()),
                 None => v.note = tr("没有模型服务").into(),
             }
         }
@@ -887,7 +950,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::BackendDelete(name) => {
             v.note = match v.model.as_ref().map(|m| m.remove_backend(&name)) {
                 Some(Ok(())) => pick(format!("后端 {name} 删了"), format!("Backend {name} deleted")),
-                Some(Err(err)) => format!("{err:#}"),
+                Some(Err(err)) => qcore::said::pick(&err, en::en()),
                 None => tr("没有模型服务").into(),
             };
         }
@@ -906,7 +969,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             if v.full.as_ref().is_some_and(|f| f.0 == name) && v.last_full.as_deref() != Some(name.as_str()) {
                 if let Some(s) = store {
                     if let Err(e) = s.set_setting(SETTING_LAST_FULL, &name) {
-                        eprintln!("[screen] 存不了上次开的 app：{e:#}");
+                        eprintln!("[screen] cannot save the last open app: {e:#}");
                     }
                 }
                 v.last_full = Some(name);
@@ -930,10 +993,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::MarketGet(name) => market::get(v, &name),
         Act::SiteAnswer(yes) => market::answer(v, yes),
         Act::Bluetooth(on) => {
-            if let Some(s) = store {
-                if let Err(e) = s.set_setting(qcore::config::SETTING_BLUETOOTH, if on { "on" } else { "off" }) {
-                    eprintln!("[screen] 存蓝牙的开关：{e:#}");
-                }
+            if let Some(Err(e)) = store.map(|s| s.set_switch(qcore::config::SETTING_BLUETOOTH, on)) {
+                eprintln!("[screen] cannot save the Bluetooth switch: {e:#}");
             }
             v.market.bt_on = on;
         }
@@ -967,7 +1028,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             if let Some((app, ..)) = v.calling.take() {
                 v.full_menu = false;
                 v.focus = None;
-                eprintln!("[call] 人去看 {app}");
+                eprintln!("[call] the person opened {app}");
                 open_full(v, &app);
             }
         }
@@ -1000,11 +1061,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             });
             v.menu_note = match saved {
                 Ok(()) => {
-                    eprintln!("[screen] 存档 {}", path.display());
+                    eprintln!("[screen] saved {}", path.display());
                     pick(format!("存在格子 {n} 里了"), format!("Saved to slot {n}"))
                 }
                 Err(e) => {
-                    eprintln!("[screen] 存不了档 {}：{e:#}", path.display());
+                    eprintln!("[screen] cannot save {}: {e:#}", path.display());
                     tr("没存上").into()
                 }
             };
@@ -1016,20 +1077,20 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             let loaded = if go { std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| app.load(&b)) } else { Ok(()) };
             // 哪个都用掉这一份：只问一次。
             if let Err(e) = std::fs::remove_file(&path) {
-                eprintln!("[screen] 删不了 {}：{e}", path.display());
+                eprintln!("[screen] cannot delete {}: {e}", path.display());
             }
             (v.resume_ask, v.focus) = (false, None);
             match loaded {
                 Ok(()) => {
                     if go {
-                        eprintln!("[screen] 接着玩 {}", path.display());
+                        eprintln!("[screen] resumed {}", path.display());
                     }
                     (v.full_menu, v.menu_note) = (false, String::new());
                 }
                 // 读不了（多半是 app 换了版本）：菜单层上说一声，按 A 从头开始。
                 Err(e) => {
-                    eprintln!("[screen] 接不上 {}：{e:#}", path.display());
-                    v.menu_note = pick(format!("接不上，从头开始：{e}"), format!("Could not resume. Starting over: {e}"));
+                    eprintln!("[screen] cannot resume {}: {e:#}", path.display());
+                    v.menu_note = pick(format!("接不上，从头开始：{}", qcore::said::zh_top(&e)), format!("Could not resume. Starting over: {e}"));
                 }
             }
         }
@@ -1039,12 +1100,12 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| app.load(&b)) {
                 // 读好了直接接着玩。
                 Ok(()) => {
-                    eprintln!("[screen] 读档 {}", path.display());
+                    eprintln!("[screen] loaded {}", path.display());
                     (v.slots, v.focus, v.full_menu, v.menu_note) = (None, None, false, String::new());
                 }
                 Err(e) => {
-                    eprintln!("[screen] 读不了档 {}：{e:#}", path.display());
-                    v.menu_note = format!("{e}");
+                    eprintln!("[screen] cannot load {}: {e:#}", path.display());
+                    v.menu_note = pick(qcore::said::zh_top(&e), e.to_string());
                     (v.slots, v.focus) = (None, None);
                 }
             }
@@ -1071,15 +1132,40 @@ fn auto_save(v: &View) {
     }
     let path = auto_path(v, &name);
     match app.save().and_then(|b| Ok(qcore::write_atomic(&path, &b, None)?)) {
-        Ok(()) => eprintln!("[screen] 关机前存档 {}", path.display()),
-        Err(e) => eprintln!("[screen] 关机前存不了档 {}：{e:#}", path.display()),
+        Ok(()) => eprintln!("[screen] saved before power off {}", path.display()),
+        Err(e) => eprintln!("[screen] cannot save before power off {}: {e:#}", path.display()),
     }
 }
 
 /// 电量低到这个百分比、又没在充电：先存档再关机（ADR 0030 第 20 条）。
 pub(crate) const BATTERY_OFF_AT: u8 = 3;
 /// 盖子合着超过这么久：先存档再关机（ADR 0030 第 20 条）。
-pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+// 12-14 从 30 分钟改成 3 分钟：没有休眠，合着盖 CPU 和 Wi‑Fi 都开着，放在包里电掉得快。关机前存一份，开机接着玩。
+// 12-15 改成 15 分钟，充电时不关：3 分钟太快，合上去接个电话回来就得重新开机；充电时关机没有理由（dragon 定）。休眠接上以后这里只管睡了很久的情况。
+pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// 盖子合上这么久就休眠。也是醒了以后盖子还合着、再睡之前等的时间：开盖的事件要到，电源键按醒的人要来得及开盖。
+pub(crate) const LID_SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 该不该休眠：机型开了合盖休眠、盖子合了一会儿、不在关机、离上一次试也过了一会儿。
+pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
+    let waited = |t: Option<Instant>| t.is_none_or(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER);
+    v.lid_sleep && v.lid_closed && !matches!(v.sys, Sys::Off { .. }) && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER) && waited(v.slept_at)
+}
+
+/// 休眠：先替游戏存一份（睡着睡着没电了，开机能接着玩），再往 /sys/power/state 写 mem。写的这一下要到醒了才回来。
+/// 开盖、按电源键会醒。醒了盖子还合着（电源键按醒的）：过 [`LID_SLEEP_AFTER`] 再睡。
+/// 单调钟在睡着时不走，所以「盖子合久了关机」只算醒着的时间：睡了一夜不会一开盖就关机。
+pub(crate) fn lid_sleep(v: &mut View) {
+    auto_save(v);
+    eprintln!("[screen] lid closed, suspending");
+    let t = std::time::SystemTime::now();
+    match std::fs::write("/sys/power/state", "mem") {
+        Ok(()) => eprintln!("[screen] woke up after {:.0} s", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+        Err(e) => eprintln!("[screen] suspend failed: {e}"),
+    }
+    v.slept_at = Some(Instant::now());
+}
 
 /// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
 /// 和人选「关机」走同一条路，下次打开问接着玩。
@@ -1090,13 +1176,13 @@ pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, 
         return;
     }
     let why = if power.is_some_and(|p| !p.charging && p.percent <= BATTERY_OFF_AT) {
-        "电量低到关机线"
-    } else if v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_OFF_AFTER) {
-        "盖子合久了"
+        "battery at the power-off level"
+    } else if !v.charging && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_OFF_AFTER) {
+        "lid closed for a long time"
     } else {
         return;
     };
-    eprintln!("[screen] {why}，存档后关机");
+    eprintln!("[screen] {why}, saving and powering off");
     auto_save(v);
     v.sys = Sys::Off { reboot: false };
     bus.emit(Event::Quit);
@@ -1105,15 +1191,15 @@ pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, 
 /// 卸一个 app。`saves` 是真的就连它的存档一起删。
 fn uninstall(v: &mut View, name: &str, saves: bool) {
     if let Err(e) = (v.uninstall)(name) {
-        eprintln!("[screen] 卸 {name}：{e:#}");
+        eprintln!("[screen] remove {name}: {e:#}");
         return;
     }
     v.market.records.remove(name);
     if saves {
         let dir = v.saves_dir.join(name);
         match std::fs::remove_dir_all(&dir) {
-            Ok(()) => eprintln!("[screen] 删了存档 {}", dir.display()),
-            Err(e) => eprintln!("[screen] 删不了存档 {}：{e}", dir.display()),
+            Ok(()) => eprintln!("[screen] deleted the saves {}", dir.display()),
+            Err(e) => eprintln!("[screen] cannot delete the saves {}: {e}", dir.display()),
         }
     }
 }
@@ -1207,6 +1293,9 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
             // 浏览器的页：网页有上一页就回上一页，没有就关掉。
             v.focus = None;
             return Some((u32::MAX, if v.web.back { Act::WebBack } else { Act::WebClose }));
+        } else if v.wifi.ask.is_some_and(|a| a != LoginAsk::Retry) && login_may_show(v) {
+            v.focus = None;
+            return Some((u32::MAX, Act::LoginLater));
         } else if v.tab == Tab::Settings && v.page != Page::Index {
             v.page = Page::Index;
         } else if projects::layer_on(v) {
@@ -1435,7 +1524,13 @@ pub(crate) fn open_full(v: &mut View, name: &str) {
             v.focus = v.resume_ask.then_some(0);
             v.menu_note.clear();
         }
-        None => v.note = pick(format!("{name} 没在跑，或者不是整屏的 app"), format!("{name} is not running, or is not a full-screen app")),
+        None if qcore::apps::preparing(name) => v.note = pick(format!("{name} 在准备，过几秒再开"), format!("{name} is getting ready. Try again in a few seconds.")),
+        None => {
+            v.note = match qcore::apps::broken(name) {
+                Some((zh, en)) => pick(zh, en),
+                None => pick(format!("{name} 没在跑，或者不是整屏的 app"), format!("{name} is not running, or is not a full-screen app")),
+            }
+        }
     }
 }
 
@@ -1452,7 +1547,7 @@ pub(crate) fn always_tick(v: &mut View) {
         v.full_menu = false;
         v.resume_ask = false;
         v.focus = None;
-        eprintln!("[screen] 进常开 app {name}");
+        eprintln!("[screen] opened the always-on app {name}");
     }
 }
 
@@ -1467,15 +1562,17 @@ pub(crate) const CALL_GRACE: std::time::Duration = std::time::Duration::from_mil
 /// 后台的 app 叫人（ADR 0042）：停下前台的游戏，叠一层。合着盖不叫：运行时已经挡了，这里再挡一次。
 pub(crate) fn call_person(v: &mut View, app: &str, text: &str, text_zh: &str) {
     if v.lid_closed {
-        eprintln!("[call] {app} 叫人，盖子合着，不叫");
+        eprintln!("[call] {app} calls the person, the lid is closed, not shown");
         return;
     }
+    // 要人看：息着的屏点亮（ADR 0091）。它自己在前台、因为息屏停着的也走这里。
+    screen_on(v);
     let front = v.full.as_ref().map(|f| f.0.clone()).unwrap_or_else(|| "家".into());
     if front == app {
         // 它自己就在前台：人看得见它，不用叠。
         return;
     }
-    eprintln!("[call] {app} 停下了 {front}");
+    eprintln!("[call] {app} paused {front}");
     v.calling = Some((app.to_string(), text.to_string(), text_zh.to_string(), Instant::now()));
     // 有震动马达的掌机震两下：人没看着屏也知道（没有马达什么也不做）。
     #[cfg(not(test))]
@@ -1528,6 +1625,91 @@ pub(crate) fn type_text(v: &mut View, text: &str, bus: &Bus) {
     act(v, Act::Type(Key::Done), bus, None);
 }
 
+fn web_open(v: &mut View) {
+    v.wifi.ask = None;
+    v.web = crate::WebView { can: true, on: true, loading: true, ..Default::default() };
+    (v.web_req)(crate::WebReq::Open);
+}
+
+/// 人在家或者 Wi‑Fi 页，没在做别的：登录页能自己打开，登录的弹窗能盖上来。
+fn login_may_show(v: &View) -> bool {
+    let here = match v.tab {
+        Tab::Home => v.fore.is_none(),
+        Tab::Settings => v.page == Page::Wifi,
+        Tab::Stream => false,
+    };
+    let free = v.full.is_none() && v.front.is_none() && v.asking.is_none() && v.entry.is_none() && v.ask.is_empty() && matches!(v.sys, Sys::None) && v.calling.is_none() && !v.asleep;
+    here && free && v.web.can && !v.web.on
+}
+
+/// 见 [`crate::WifiHandle::open_login`]。
+pub(crate) fn open_login(v: &mut View) -> bool {
+    if !login_may_show(v) {
+        return false;
+    }
+    web_open(v);
+    true
+}
+
+/// 见 [`crate::WifiHandle::ask_login`]。
+pub(crate) fn ask_login(v: &mut View) {
+    // 能不能开登录页，画的时候才看：开机时先测完网，屏后来才知道有没有浏览器。
+    if !v.web.on && !v.wifi.ask_later {
+        v.wifi.ask = Some(LoginAsk::Need);
+    }
+}
+
+/// 见 [`crate::WifiHandle::login_over`]。
+pub(crate) fn login_over(v: &mut View, signed_in: bool) {
+    if signed_in || v.wifi.ask.is_some() {
+        v.wifi.ask = Some(LoginAsk::Online);
+        v.online_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+    }
+}
+
+/// 要网页登录的弹窗（ADR 0079 第 20 条）：盖在现在的页上，底下压暗。点外面没有用，「能上网了」那个点一下就收。
+fn login_layer(v: &View, ask: LoginAsk, b: &mut B) -> El {
+    let name = v.wifi.current.as_ref().map(|c| c.0.clone());
+    let net = name.clone().unwrap_or_else(|| pick("这个网".to_string(), "this network".to_string()));
+    let (head, line) = match ask {
+        LoginAsk::Need => (
+            pick(if name.is_some() { format!("登录后才能用 {net}") } else { "登录后才能用这个网".into() }, format!("Sign in to use {net}")),
+            pick("已经连上了。要先在它的网页上登录，才能上网。".to_string(), "You're connected, but there's no internet until you sign in on its web page.".to_string()),
+        ),
+        LoginAsk::Failed if name.is_some() => (
+            pick("还没登录成".to_string(), "Still not signed in".to_string()),
+            pick(format!("再试一次会重新连 {net}，打开新的登录页。"), format!("Try again reconnects to {net} and opens a new sign-in page.")),
+        ),
+        LoginAsk::Failed => (pick("还没登录成".to_string(), "Still not signed in".to_string()), pick("再试一次会重新打开登录页。".to_string(), "Try again opens the sign-in page again.".to_string())),
+        LoginAsk::Retry => (pick("在重新连接…".to_string(), "Reconnecting…".to_string()), net),
+        LoginAsk::Online => (pick("能上网了".to_string(), "You're online".to_string()), name.unwrap_or_default()),
+    };
+    let buttons: Vec<(String, Act, bool)> = match ask {
+        LoginAsk::Need => vec![(pick("以后再说", "Not now").into(), Act::LoginLater, false), (pick("去登录", "Sign in").into(), Act::WebOpen, true)],
+        LoginAsk::Failed => vec![(pick("换个 Wi‑Fi", "Other Wi‑Fi").into(), Act::WifiOpen, false), (pick("再试一次", "Try again").into(), Act::LoginRetry, true)],
+        LoginAsk::Retry | LoginAsk::Online => vec![],
+    };
+    if syspages::paper(v) {
+        return pages::sys_layer(b, "Wi‑Fi", &head, &line, buttons);
+    }
+    // 跟着主题的 `bar` 放大，和浏览器那一条一样：小屏上手指才点得中。
+    let k = qui::theme::bar();
+    let mut col = vec![El::text(head, TextStyle::new(fs_px(pages::dp(27.0 * k.sqrt())), if ask == LoginAsk::Online { green() } else { ink() }).bold().leading(1.25).lines(2))];
+    if !line.is_empty() {
+        col.push(El::text(line, TextStyle::new(fs_body(), ink2()).leading(1.4).lines(4)));
+    }
+    if !buttons.is_empty() {
+        let btns = buttons.into_iter().map(|(label, act, strong)| (if strong { button_accent(b.id(act), label) } else { button(b.id(act), label) }).h(Len::Px(pages::dp(52.0 * k))).w(Len::Fill(1.0)).main(Main::Center).cross(Cross::Center)).collect();
+        col.push(El::Space(0.0, pages::dp(8.0)));
+        col.push(El::row(btns).gap(pages::dp(16.0)));
+    }
+    let card = El::boxed(Surface::Solid(card()), radius(), El::col(col).gap(pages::dp(10.0))).pad(Edges::xy(pages::dp(32.0), pages::dp(30.0))).cross(Cross::Stretch);
+    let (wide, side) = if big_text() { (0.88, 0.06) } else { (0.5, 0.25) };
+    let mid = El::row(vec![El::fill().w(Len::Fill(side)), card.w(Len::Fill(wide)), El::fill().w(Len::Fill(side))]);
+    let outside = if ask == LoginAsk::Online { Act::LoginLater } else { Act::Nothing };
+    El::boxed(Surface::Solid(Color::rgb(0, 0, 0).with_alpha(150)), 0.0, mid).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Center).id(b.id(outside))
+}
+
 /// 浏览器的页是不是在最前面：点屏、挪手指都归它。
 pub(crate) fn web_front(v: &View) -> bool {
     v.web.on && v.entry.is_none() && v.ask.is_empty() && matches!(v.sys, Sys::None) && v.calling.is_none() && !v.asleep
@@ -1537,7 +1719,11 @@ pub(crate) fn web_front(v: &View) -> bool {
 /// 顶上那条网页盖不住：人总能看到自己在哪个主机上，总能关掉。
 fn web_screen(v: &View, b: &mut B) -> El {
     let w = &v.web;
-    let title = if w.title.is_empty() { tr("网页登录").to_string() } else { w.title.clone() };
+    // 说清楚在登录哪个网。网页自己的标题常常没有用（「Error」「Untitled」）。
+    let title = match &v.wifi.current {
+        Some((ssid, _)) => pick(format!("登录 {ssid}"), format!("Sign in to {ssid}")),
+        None => tr("网页登录").to_string(),
+    };
     let under = if !w.note.is_empty() {
         w.note.clone()
     } else if w.loading {
@@ -1558,7 +1744,7 @@ fn web_screen(v: &View, b: &mut B) -> El {
             .id(id)
     };
     let mut bar = vec![
-        btn(b.id(Act::WebClose), tr("关闭")),
+        btn(b.id(Act::WebClose), pick("关闭", "Close")), // 表里的「关闭」是关开发者模式的 Turn off
         El::Space(12.0, 0.0),
         El::col(vec![
             El::text(title, TextStyle::new(fs_px(pages::dp(18.0 * k.sqrt())), ink()).bold().leading(1.1).lines(1)),
@@ -1892,7 +2078,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let sys = tr("系统");
         let layer = match &v.sys {
             Sys::PowerAsk { .. } => pages::sys_layer(&mut b, sys, tr("关机吗？"), tr("关了以后，按一下电源键开机。你读到哪里不会丢。"), vec![(tr("关机").into(), Act::PowerOff(true), true), (tr("取消").into(), Act::PowerOff(false), false)]),
-            Sys::InstallAsk { title, .. } => pages::sys_layer(&mut b, sys, &pick(format!("安装「{title}」吗？"), format!("Install {title}?")), tr("开发机推来的 app。"), vec![(tr("安装").into(), Act::Install(true), true), (tr("不安装").into(), Act::Install(false), false)]),
+            Sys::InstallAsk { title, note, update, .. } => pages::sys_layer(&mut b, sys, &install_head(title, *update, "「", "」"), note, vec![(tr("安装").into(), Act::Install(true), true), (tr("不安装").into(), Act::Install(false), false)]),
             _ => {
                 let u = &v.update;
                 let lang = if en::en() { "en" } else { "zh" };
@@ -1931,6 +2117,14 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     if web_front(v) {
         let el = web_screen(v, &mut b);
         return b.done(el);
+    }
+    // 要网页登录的弹窗（ADR 0079 第 20 条）：底下的页还在，点不到。
+    if let Some(ask) = v.wifi.ask.filter(|_| login_may_show(v)) {
+        let mut under = v.clone();
+        under.wifi.ask = None;
+        let base = build(&under, clock, date, data, form, phase, landscape).el;
+        let layer = login_layer(v, ask, &mut b);
+        return b.done(El::stack(base, layer));
     }
     // 整屏页叠着菜单层：只有这一层。问话来了先画问话。
     if v.full.is_some() && v.ask.is_empty() && matches!(v.sys, Sys::None) {
@@ -2002,7 +2196,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let right = match &v.sys {
         Sys::Halted => halted(v, &mut b, landscape),
         Sys::PowerAsk { .. } => power_ask(v, &mut b, landscape),
-        Sys::InstallAsk { title, .. } => install_ask(title, &mut b, landscape),
+        Sys::InstallAsk { title, note, update, .. } => install_ask(&install_head(title, *update, "《", "》"), note, &mut b, landscape),
         Sys::UpdateAsk { .. } => update_ask(v, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, &mut b, landscape),
         _ => match v.tab {
@@ -2411,7 +2605,9 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             content.push(El::Space(0.0, 18.0));
         }
     } else if v.wifi.login {
-        if full {
+        // 带着浏览器的设备有弹窗，顶上那行不再写。
+        if full && v.web.can {
+        } else if full {
             hints.push(tr("Wi‑Fi 要网页登录").into());
         } else {
             // 带着浏览器的设备：点了就在这里登录（ADR 0079）。
@@ -2510,8 +2706,9 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         content.push(El::vfill());
     }
     // 底下那行「控制台 … 口令」：版面占整屏时不画，设置 → 系统里有同样的一行。
-    if !v.footer.is_empty() && !laid {
-        let footer = if en::en() { v.footer.replace("控制台", "Console").replace("口令", "code") } else { v.footer.clone() };
+    // 控制台关着不画（ADR 0080 第 1 条）。
+    if let Some(c) = v.console.as_ref().filter(|c| c.on && !laid) {
+        let footer = pick(format!("控制台 {}  口令 {}", c.url, c.code), format!("Console {}  code {}", c.url, c.code));
         content.push(El::text(footer, TextStyle::new(fs_small(), ink3()).lines(1)));
     }
     if laid {
@@ -2525,11 +2722,10 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             let line = El::text(named(&format!("{} · {}", hints.join(" · "), tr("按住 3 秒进设置"))), TextStyle::new(fs_meta(), red()).leading(1.0).lines(1)).w(Len::Fill(1.0));
             // 要网页登录时这行能点，和不占整屏时的横条一样（ADR 0079）。
             // 字不能点，包进一个没有底的盒子。
-            let tap = |line: El, id: u32| El::boxed(Surface::None, 0.0, line).w(Len::Fill(1.0)).id(id);
-            match (v.offline, v.wifi.login, v.web.can) {
-                (false, true, true) => tap(line, b.id(Act::WebOpen)),
-                (false, true, false) => tap(line, b.id(Act::WifiOpen)),
-                _ => line,
+            if !v.offline && v.wifi.login && !v.web.can {
+                El::boxed(Surface::None, 0.0, line).w(Len::Fill(1.0)).id(b.id(Act::WifiOpen))
+            } else {
+                line
             }
         } else if v.said.is_empty() || front_needs_you {
             El::text(named(&format!("{} · {}", tr("家"), tr("按住 3 秒进设置"))), TextStyle::new(fs_tiny(), ink3()).leading(1.0))
@@ -2592,7 +2788,7 @@ fn design_home(v: &View, b: &mut B, clock: &str) -> El {
     }
     if v.offline {
         notes.push(tr("没有网络").into());
-    } else if v.wifi.login {
+    } else if v.wifi.login && !v.web.can {
         notes.push(tr("Wi‑Fi 要网页登录").into());
     }
     if v.no_model {
@@ -2714,10 +2910,10 @@ impl Themes {
             if k == "appearance" {
                 match Appearance::parse(v) {
                     Some(a) => appearance = a,
-                    None => notes.push(format!("appearance = {v} 不认识（light / dark / auto），用 light")),
+                    None => notes.push(format!("appearance = {v} is unknown (light / dark / auto), using light")),
                 }
             } else if !k.starts_with("dark.") && !light.put(k, v) {
-                notes.push(format!("{k} = {v} 不认识，不换"));
+                notes.push(format!("{k} = {v} is unknown, not changed"));
             }
         }
         notes.extend(light.check(min_size));
@@ -2726,7 +2922,7 @@ impl Themes {
         for (k, v) in pairs {
             if let Some(k) = k.strip_prefix("dark.") {
                 if !dark.put(k, v) {
-                    notes.push(format!("dark.{k} = {v} 不认识，不换"));
+                    notes.push(format!("dark.{k} = {v} is unknown, not changed"));
                 }
             }
         }
@@ -2735,20 +2931,61 @@ impl Themes {
     }
 }
 
-/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。
-const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。这是默认的；机型用 `[screen] dim_secs` 改。
+pub(crate) const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// 定屏多亮：夜里（免打扰时段，半分钟没人碰）5%；白天五分钟没人碰一成半；别的全亮。
 /// 背光的数和眼睛看到的亮度不成正比：七成、四成在板子上都看不出暗（dragon 2026-11-02 看过定的）。
 /// 要人的卡、在说话、系统画面、有人走近，都全亮。`quiet_now` 是现在在不在免打扰时段。
 pub(crate) fn dim(v: &mut View, quiet_now: bool) {
-    let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
+    let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty() || v.market.site.ask.is_some();
     let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
     let calm = !needs_you && !talking && v.sys == Sys::None;
     let idle = v.touched.elapsed();
     v.quiet_now = quiet_now;
     v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
-    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > DAY_DIM_AFTER;
+    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > v.dim_after;
+    // 插着充电线不息屏：不耗电池，摆在桌上当钟的还看得见。
+    // 网页给对了六位数在传，也不息：传一个大包要几分钟，人不碰掌机（ADR 0081）。
+    let off = calm && !v.charging && !v.market.site.opened && v.near_until.is_none() && v.off_after.is_some_and(|d| idle > d);
+    if off != v.screen_off {
+        eprintln!("[screen] screen {}", if off { "off, nobody used it" } else { "on" });
+    }
+    v.screen_off = off;
+}
+
+/// 点亮息着的屏（ADR 0091）。整屏 app 从停下的那一帧接着跑。
+pub(crate) fn screen_on(v: &mut View) {
+    v.touched = Instant::now();
+    if std::mem::take(&mut v.screen_off) {
+        eprintln!("[screen] screen on");
+    }
+}
+
+/// 息着屏时按了游戏键：只点亮，这一下不算，按着的键松开以前也不给 app。返回还算数的键。
+pub(crate) fn wake_keys(v: &mut View, down: u32, held: u32) -> u32 {
+    v.wake_held &= held;
+    if v.lid_closed || !v.screen_off || (down | held) == 0 {
+        return down;
+    }
+    screen_on(v);
+    v.wake_held = held;
+    0
+}
+
+/// 盖子合上多久断 Wi‑Fi：合一下就打开的不断，重连要十几秒。
+pub(crate) const LID_NET_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 合着盖时断开 Wi‑Fi，打开就连回来（ADR 0091）。合着盖后台的 app 本来就不收连接（ADR 0042），断了不少什么。
+/// 插着充电线、正在升级、正在装 app 时不断。
+pub(crate) fn net_rest_tick(v: &mut View, now: Instant) {
+    let Some(rest) = v.net_rest.clone() else { return };
+    let busy = v.charging || v.sys != Sys::None || v.update.busy.is_some() || v.market.busy.is_some();
+    let on = v.lid_closed && !busy && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_NET_AFTER);
+    if on != v.net_resting {
+        v.net_resting = on;
+        rest(on);
+    }
 }
 
 /// 按了或按着游戏键（`down` 是这一圈按下过的，`held` 是正按着的）也算有人在用。
@@ -2762,7 +2999,7 @@ pub(crate) fn keys_used(v: &mut View, down: u32, held: u32) {
 /// 屏的亮度，0 到 1：有背光调背光，没有就每个点乘它。
 pub(crate) fn brightness(v: &View) -> f32 {
     // 盖子合着：屏黑着（有背光关背光）。
-    if v.lid_closed {
+    if v.lid_closed || v.screen_off {
         return 0.0;
     }
     let base = if v.night {
@@ -2781,7 +3018,7 @@ pub(crate) fn brightness(v: &View) -> f32 {
 /// 5% 的前光看起来就是灭了（2026-11-28 在 Kindle 上，dragon 以为前光坏了）。人调的亮度和合盖照旧。
 pub(crate) fn light(v: &View, epaper: bool) -> f32 {
     if epaper && !v.lid_closed {
-        let idle = v.day_dim || (v.night && v.touched.elapsed() > DAY_DIM_AFTER);
+        let idle = v.day_dim || (v.night && v.touched.elapsed() > v.dim_after);
         let base = if idle { 0.15 } else { 1.0 };
         return base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
     }
@@ -2801,7 +3038,7 @@ pub(crate) fn set_lid(v: &mut View, closed: bool) {
     v.lid_closed = closed;
     v.lid_at = closed.then(Instant::now);
     v.touched = Instant::now();
-    eprintln!("[screen] 盖子{}", if closed { "合上了" } else { "打开了" });
+    eprintln!("[screen] lid {}", if closed { "closed" } else { "opened" });
 }
 
 /// 亮度一下调多少（百分比），也是最暗能调到多少。
@@ -4029,23 +4266,34 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 };
                 rows.push(list_row(El::text(tr("电源"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
             }
+            // 一行的说明：掌机一页两行，行高得一样，只占一行（11-20 真机）。
+            let line = |text: String| if form == Form::Handheld { El::text(text, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(text) };
             if v.update_req.is_some() {
                 rows.push(update_row(v, b, form));
+                // 关了不在后台查，紧急修复也不自己装：人点「检查」才查（ADR 0080 第 6 条）。
+                let what = if v.auto_update { "自己查新版。紧急修复自己下好" } else { "关着：你点「检查」才查" };
+                rows.push(list_row(El::text(tr("自动升级"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(tr(what).into())), vec![toggle(b.id(Act::AutoUpdate(!v.auto_update)), v.auto_update)]));
             }
-            // 系统页的名字是运行时给的中文键；控制台那行的值里有「口令」两个字。
+            if v.market.on {
+                let what = if v.auto_market { "不加权限的更新自己装" } else { "关着：在集市里点「更新」才装" };
+                rows.push(list_row(El::text(tr("app 自动更新"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(tr(what).into())), vec![toggle(b.id(Act::AutoMarket(!v.auto_market)), v.auto_market)]));
+            }
+            // 系统页的名字是运行时给的中文键。
             // 给开发的人看的行不给用的人看：没有麦克风的设备不和模型说话，不写「模型」；「构建」只在开发者模式下写。
             let for_people = |k: &str| !(k == "模型" && !v.mic) && !(k == "构建" && !v.dev);
             rows.extend(d.info.iter().filter(|(k, _)| for_people(k)).map(|(k, val)| {
-                let val = if en::en() && k == "控制台" { val.replace("口令", "code") } else { val.clone() };
                 // 掌机一页两行，行高得一样：值只占一行，长了用省略号（11-20 真机上版本折成两行，压了屏底的字）。
-                let val = if form == Form::Handheld { El::text(val, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val) };
+                let val = if form == Form::Handheld { El::text(val.clone(), TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val.clone()) };
                 list_row(El::text(tr_any(k), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(val), vec![])
             }));
+            // 局域网控制台（ADR 0080 第 1 条）：开着写地址和口令，关着不监听。
+            if let Some(c) = &v.console {
+                let what = if c.on { pick(format!("{} · 口令 {}", c.url, c.code), format!("{} · code {}", c.url, c.code)) } else { tr("关着。打开后，同一个网里的手机、电脑凭口令能管这台设备").into() };
+                rows.push(list_row(El::text(tr("控制台"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(what)), vec![toggle(b.id(Act::Console(!c.on)), c.on)]));
+            }
             // 蓝牙（ADR 0081）：配置写了 [bluetooth] 才画。默认关；开着也只在集市的「网站」那一栏开着时才开电、广播。
             if v.market.bt {
-                // 说明只占一行：掌机一页两行，行高得一样（照控制台、自动升级那几行）。
-                let what = if form == Form::Handheld { El::text(tr("从网站装 app 时用"), TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(tr("从网站装 app 时用")) };
-                rows.push(list_row(El::text(tr("蓝牙"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(what), vec![toggle(b.id(Act::Bluetooth(!v.market.bt_on)), v.market.bt_on)]));
+                rows.push(list_row(El::text(tr("蓝牙"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(tr("从网站装 app 时用").into())), vec![toggle(b.id(Act::Bluetooth(!v.market.bt_on)), v.market.bt_on)]));
             }
             // 静音是不念字：没有麦克风的机型不说话，不画。
             if v.mic {
@@ -4053,6 +4301,14 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                     El::text(tr("静音"), TextStyle::new(fs_row_h(), ink()).leading(1.2)),
                     Some(meta(tr("只画不念"))),
                     vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
+                ));
+            }
+            // 亮度：设置首页没有「屏幕」那一项的机型（掌机只列三项）放在这里。不然人只能靠菜单键加上下调，没人知道（12-15 dragon）。
+            if v.light && !v.settings.is_empty() && !v.settings.iter().any(|k| k == "screen") {
+                rows.push(list_row(
+                    El::text(tr("亮度"), TextStyle::new(fs_row_h(), ink()).leading(1.2)),
+                    Some(meta(format!("{}%", v.bright))),
+                    vec![button_s(b.id(Act::Light(-1)), tr("暗一点")), button_s(b.id(Act::Light(1)), tr("亮一点"))],
                 ));
             }
             // 回出厂系统：开发板上才有用（出厂系统里用 adb 装新版）。点一次问一句，再点才做。
@@ -4072,13 +4328,16 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             };
             rows.push(list_row(El::text(tr("恢复出厂"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
             // 开发者模式：串口上能进 shell、能起进程 app、控制台用固定口令（docs/adr/0010）。点一次问一句，再点才改、重启。
-            let (line, right) = match (v.dev, v.dev_ask) {
-                (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("开启"))]),
-                (true, true) => ("关掉后没有 shell，控制台口令开机随机。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("关闭"))]),
-                (false, false) => ("关着。调试板子时打开", vec![button_s(b.id(Act::Dev(true)), tr("开启"))]),
-                (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), tr("关闭"))]),
-            };
-            rows.push(list_row(El::text(tr("开发者模式"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
+            // 产品关了屏上的开关（docs/adr/0084 第 2 条）：没在问时不画这一行，开着也不画。开和关都在控制台。
+            if v.dev_ask || v.dev_screen {
+                let (line, right) = match (v.dev, v.dev_ask) {
+                    (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("开启"))]),
+                    (true, true) => ("关掉后没有 shell，控制台口令开机随机。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("关闭"))]),
+                    (false, false) => ("关着。调试板子时打开", vec![button_s(b.id(Act::Dev(true)), tr("开启"))]),
+                    (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), tr("关闭"))]),
+                };
+                rows.push(list_row(El::text(tr("开发者模式"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
+            }
             (if v.update_req.is_some() { "系统和升级" } else { "系统" }, rows)
         }
         Page::Perms => (
@@ -4337,6 +4596,20 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     rows
 }
 
+fn joining(ssid: &str) -> String {
+    pick(format!("在连 {ssid}…"), format!("Joining {ssid}…"))
+}
+
+/// 去连这个 Wi‑Fi，页上写在连。没有密码的 `psk` 是空的。
+fn join_wifi(v: &mut View, ssid: String, psk: String) {
+    v.wifi.busy = Some(joining(&ssid));
+    v.wifi.note.clear();
+    // 网卡马上离开原来那个网：勾和「网页登录」这就摘掉，不然点了没有用。
+    (v.wifi.current, v.wifi.login, v.wifi.unsure) = (None, false, false);
+    (v.wifi.ask, v.wifi.ask_later) = (None, false);
+    (v.wifi_req)(WifiReq::Join { ssid, psk });
+}
+
 /// 设置「Wi‑Fi」：正在做什么、连着哪个，下面是附近的网络，信号强的在前。点「连」输口令。
 fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
     let w = &v.wifi;
@@ -4350,6 +4623,9 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
     // 连着的网要网页登录，设备带着浏览器：这里也能去登录（家上没有横条的产品靠它）。
     if w.login && v.web.can {
         rows.push(icon_row(Glyph::Wifi, title(tr("Wi‑Fi 要网页登录")), None, vec![button_s(b.id(Act::WebOpen), tr("网页登录"))]));
+    }
+    if w.unsure {
+        rows.push(icon_row(Glyph::Wifi, title(tr("外网没有回答")), Some(meta(tr("每分钟再查一次。"))), vec![]));
     }
     if let Some((ssid, ip)) = &w.current {
         if !w.nearby.iter().any(|n| &n.ssid == ssid) {
@@ -4368,15 +4644,20 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
         let here = w.current.as_ref().filter(|(s, _)| *s == n.ssid);
         let line = match here {
             Some((_, ip)) => format!("{strength} · {ip}"),
-            None if n.wpa2 => format!("{strength} · {} dBm", n.signal_dbm),
-            None => pick(format!("{strength} · 不是 WPA2，不能连接"), format!("{strength} · not WPA2, cannot join")),
+            None => match n.kind {
+                WifiKind::Password => format!("{strength} · {} dBm", n.signal_dbm),
+                WifiKind::Open => pick(format!("{strength} · 没有密码"), format!("{strength} · no password")),
+                WifiKind::Wpa3 => pick(format!("{strength} · 只认 WPA3，不能连接"), format!("{strength} · WPA3 only, cannot join")),
+                WifiKind::Account => pick(format!("{strength} · 要账号，不能连接"), format!("{strength} · needs an account, cannot join")),
+                WifiKind::Other => pick(format!("{strength} · 加密方式不支持"), format!("{strength} · this encryption is not supported")),
+            },
         };
         let right = match here {
             Some(_) => vec![check_mark()],
-            None if n.wpa2 && w.busy.is_none() => vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连接"))],
+            None if matches!(n.kind, WifiKind::Password | WifiKind::Open) && w.busy.is_none() => vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连接"))],
             None => vec![],
         };
-        rows.push(icon_row(if n.wpa2 { Glyph::Lock } else { Glyph::Wifi }, title(&n.ssid), Some(meta(line)), right));
+        rows.push(icon_row(if n.kind == WifiKind::Open { Glyph::Wifi } else { Glyph::Lock }, title(&n.ssid), Some(meta(line)), right));
     }
     if rows.is_empty() {
         rows.push(plain_row(pick(format!("附近没有扫到网络。{}「再扫」。", tap(v)), format!("No networks found. {} Scan to try again.", tap(v)))));
@@ -4614,6 +4895,57 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     vec![system, section(tr("人格"), None, rows)]
 }
 
+/// 产品的开机、关机画面（`[screen.boot]`，ADR 0088）：名字和两个颜色。摆法归系统。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BootLook {
+    pub name: String,
+    pub bg: Color,
+    pub ink: Color,
+}
+
+impl BootLook {
+    /// 名字空着是没有。颜色写错了用黑底白字，打一行日志。
+    pub(crate) fn from_cfg(c: &qcore::config::BootCfg) -> Option<BootLook> {
+        if c.name.trim().is_empty() {
+            return None;
+        }
+        let (bg, ink) = match (Color::from_hex(&c.background), Color::from_hex(&c.ink)) {
+            (Some(bg), Some(ink)) => (bg, ink),
+            _ => {
+                eprintln!("[screen] [screen.boot] has a bad color (background {}, ink {}), using white on black", c.background, c.ink);
+                (Color::rgb(0, 0, 0), ON_DARK)
+            }
+        };
+        Some(BootLook { name: c.name.trim().to_string(), bg, ink })
+    }
+}
+
+/// 产品的开机、关机画面：产品名在中间，`below` 在它下面，底部是小的标记和 QingOS。
+fn product_screen(look: &BootLook, bg: Color, ink: Color, below: Vec<El>) -> El {
+    // 名字长的用小一半的字，不然一行放不下。汉字算两个。
+    let wide: usize = look.name.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+    let size = if wide > 10 { 60.0 } else { 120.0 };
+    let mut col = vec![
+        El::vfill(),
+        El::text(look.name.clone(), TextStyle::new(fs_px(size), ink).bold().leading(1.1).lines(1)).center(),
+        El::Space(0.0, 44.0),
+    ];
+    col.extend(below);
+    col.push(El::vfill());
+    col.push(
+        El::row(vec![
+            El::fill(),
+            mark_on(90.0, ink, bg),
+            El::Space(4.0, 0.0),
+            El::text("QingOS", TextStyle::new(fs_px(30.0), ink).mono().weight(600).leading(1.0).nowrap()),
+            El::fill(),
+        ])
+        .cross(Cross::Center),
+    );
+    col.push(El::Space(0.0, 24.0));
+    El::boxed(Surface::Solid(bg), 0.0, El::col(col).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch)
+}
+
 /// 开机：一个字，一条进度，几步。
 fn boot_screen(v: &View, phase: u32) -> El {
     let done = v.boot_steps.iter().filter(|s| s.1).count();
@@ -4622,18 +4954,25 @@ fn boot_screen(v: &View, phase: u32) -> El {
     let _ = phase;
     // 照 iOS 的开机：黑底，标记（黑洞）加 QingOS（dragon 定：不画「擎」字），底下一条细的进度。
     // 步骤名（内核、状态盘、联网）不画：给人看太专业（11-19 dragon 定）。慢在哪一步看日志的 [boot] 行。
-    let bar = El::row(vec![El::empty_box(Surface::Solid(hi()), 3.0).w(Len::Fill(value)).h(Len::Px(6.0)), El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0 - value))]);
-    let track = El::boxed(Surface::Solid(hi().with_alpha(70)), 3.0, bar).w(Len::Px(360.0)).h(Len::Px(6.0)).cross(Cross::Stretch);
+    let fg = v.boot.as_ref().map_or(ON_DARK, |l| l.ink);
+    let bar = El::row(vec![El::empty_box(Surface::Solid(fg), 3.0).w(Len::Fill(value)).h(Len::Px(6.0)), El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0 - value))]);
+    let track = El::boxed(Surface::Solid(fg.with_alpha(70)), 3.0, bar).w(Len::Px(360.0)).h(Len::Px(6.0)).cross(Cross::Stretch);
+    if let Some(look) = &v.boot {
+        return product_screen(look, look.bg, look.ink, vec![El::row(vec![El::fill(), track, El::fill()])]);
+    }
     dark_screen(vec![
         El::vfill(),
-        El::row(vec![El::fill(), mark(300.0, hi()), El::fill()]),
+        El::row(vec![El::fill(), mark(300.0, ON_DARK), El::fill()]),
         El::Space(0.0, 6.0),
-        El::text("QingOS", TextStyle::new(fs_px(56.0), hi()).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::text("QingOS", TextStyle::new(fs_px(56.0), ON_DARK).mono().weight(600).leading(1.0).tracking(0.1)).center(),
         El::Space(0.0, 50.0),
         El::row(vec![El::fill(), track, El::fill()]),
         El::vfill(),
     ])
 }
+
+/// 黑底上的标记和字：白。不用主题的 `hi`，深色的主题里它是深色，黑底上看不清。
+const ON_DARK: Color = Color::rgb(255, 255, 255);
 
 /// 黑底的整屏（开机、关机）。
 fn dark_screen(col: Vec<El>) -> El {
@@ -4643,6 +4982,20 @@ fn dark_screen(col: Vec<El>) -> El {
 /// 关机或者重启：黑底，字淡。
 /// 电子纸断电以后留着最后一屏：整屏黑看上去像没关好。所以电子纸上画白底，关机时写「已关机」和怎么开机。
 fn off_screen(v: &View, reboot: bool) -> El {
+    if let Some(look) = &v.boot {
+        // 电子纸：白底黑字，不用产品的颜色。
+        let (bg, ink) = if v.epaper { (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0)) } else { (look.bg, look.ink) };
+        let (title, hint) = match (v.epaper, reboot) {
+            (_, true) => ("正在重启", "数据写好了。"),
+            (true, false) => ("已关机", "长按电源键开机。"),
+            (false, false) => ("正在关机", "数据写好了。"),
+        };
+        return product_screen(look, bg, ink, vec![
+            El::text(tr(title), TextStyle::new(fs_px(40.0), ink).bold().leading(1.0)).center(),
+            El::Space(0.0, 16.0),
+            El::text(tr(hint), TextStyle::new(fs_body(), ink)).center(),
+        ]);
+    }
     if v.epaper {
         let black = Color::rgb(0, 0, 0);
         let (title, hint) = if reboot { ("正在重启", "数据写好了。") } else { ("已关机", "长按电源键开机。") };
@@ -4661,13 +5014,13 @@ fn off_screen(v: &View, reboot: bool) -> El {
     }
     dark_screen(vec![
         El::vfill(),
-        El::row(vec![El::fill(), mark(240.0, hi().with_alpha(140)), El::fill()]),
+        El::row(vec![El::fill(), mark(240.0, ON_DARK.with_alpha(140)), El::fill()]),
         El::Space(0.0, 6.0),
-        El::text("QingOS", TextStyle::new(fs_px(48.0), hi().with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::text("QingOS", TextStyle::new(fs_px(48.0), ON_DARK.with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
         El::Space(0.0, 30.0),
-        El::text(tr(if reboot { "正在重启" } else { "正在关机" }), TextStyle::new(fs_px(40.0), hi()).bold().leading(1.0)).center(),
+        El::text(tr(if reboot { "正在重启" } else { "正在关机" }), TextStyle::new(fs_px(40.0), ON_DARK).bold().leading(1.0)).center(),
         El::Space(0.0, 16.0),
-        El::text(tr("数据写好了。"), TextStyle::new(fs_body(), hi().with_alpha(150))).center(),
+        El::text(tr("数据写好了。"), TextStyle::new(fs_body(), ON_DARK.with_alpha(150))).center(),
         El::vfill(),
     ])
 }
@@ -4726,26 +5079,74 @@ pub(crate) fn power_tick(v: &mut View) {
     }
 }
 
-/// 开发机推来一个新 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
-pub(crate) fn install_ask_open(v: &mut View, title: String) {
+/// 电脑上装来一个 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
+pub(crate) fn install_ask_open(v: &mut View, title: String, note: String, update: bool) {
     if matches!(v.sys, Sys::None | Sys::PowerAsk { .. } | Sys::InstallAsk { .. }) {
-        eprintln!("[screen] 屏上问装不装：{title}");
-        v.sys = Sys::InstallAsk { title, until: Instant::now() + INSTALL_ASK_FOR };
+        eprintln!("[screen] asking on the screen to install: {title} ({}{note})", if update { "update. " } else { "" });
+        v.sys = Sys::InstallAsk { title, note, update, until: Instant::now() + INSTALL_ASK_FOR };
         v.focus = None;
     } else {
         crate::install_reply_gone();
     }
 }
 
+/// 开发者口令对了（docs/adr/0084 第 3 条）：到系统页，翻到开发者模式那一行，问开不开。人按「开启」才开、重启。
+pub(crate) fn dev_ask_open(v: &mut View) {
+    if v.dev {
+        return;
+    }
+    eprintln!("[screen] the developer password is correct, asking to turn on developer mode");
+    v.tab = Tab::Settings;
+    v.page = Page::System;
+    // 这一行在系统页最后：翻到底（画的时候按行数截）。
+    v.list_scroll = usize::MAX;
+    v.focus = None;
+    v.dev_ask = true;
+    v.asleep = false;
+    v.touched = Instant::now();
+}
+
 /// 装不装等人按多久。开发机那头等得比这个久一点。
 pub const INSTALL_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn install_ask(title: &str, b: &mut B, landscape: bool) -> El {
+/// 问话的标题：新装说「安装」，换同名的说「更新」。`open`、`close` 是书名号。
+pub(crate) fn install_head(title: &str, update: bool, open: &str, close: &str) -> String {
+    match update {
+        false => pick(format!("安装{open}{title}{close}吗？"), format!("Install {title}?")),
+        true => pick(format!("更新{open}{title}{close}吗？"), format!("Update {title}?")),
+    }
+}
+
+/// 问话标题底下那句（ADR 0080 第 9 条）：从哪来，要的全部权限；换同名的再写比旧的多要了哪几样。
+/// 网页上的清单不可信，人在设备屏上看到的才算。
+pub(crate) fn install_note(q: &qcore::apps::InstallAsk) -> String {
+    use qcore::apps::Replaces;
+    let en = en::en();
+    let join = |l: &[String]| l.join(if en { ", " } else { "、" });
+    let (all, added) = (q.asks.lines(en), q.added.lines(en));
+    let mut out = vec![match &q.replaces {
+        None => tr("电脑上装来的新 app。"),
+        Some(Replaces::Other) => tr("电脑上装来的，换掉已装的那个。"),
+        Some(Replaces::Market) => tr("电脑上装来的，换掉集市装的那个。"),
+        Some(Replaces::Factory) => tr("电脑上装来的，换掉预装的那个。"),
+    }
+    .to_string()];
+    out.push(match all.is_empty() {
+        true => tr("不要任何权限。").to_string(),
+        false => pick(format!("它要：{}。", join(&all)), format!("It needs: {}.", join(&all))),
+    });
+    if q.replaces.is_some() && !added.is_empty() {
+        out.push(pick(format!("比原来多要：{}。", join(&added)), format!("New: {}.", join(&added))));
+    }
+    out.join(if en { " " } else { "" })
+}
+
+fn install_ask(head: &str, note: &str, b: &mut B, landscape: bool) -> El {
     let content = vec![
         El::vfill(),
-        El::text(pick(format!("安装《{title}》吗？"), format!("Install {title}?")), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::text(head.to_string(), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 18.0),
-        El::text(tr("开发机推来的新 app。以后同一个再推来不问。"), TextStyle::new(fs_body(), ink2())).center(),
+        El::text(note.to_string(), TextStyle::new(fs_body(), ink2()).lines(4)).center(),
         El::Space(0.0, 36.0),
         El::row(vec![El::fill(), button_accent(b.id(Act::Install(true)), tr("安装")), El::Space(24.0, 0.0), button(b.id(Act::Install(false)), tr("不安装")), El::fill()]),
         El::Space(0.0, 24.0),
@@ -4786,7 +5187,7 @@ pub(crate) fn update_ask_tick(v: &mut View) {
         && v.entry.is_none()
         && !v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
     let idle = v.touched.elapsed();
-    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < DAY_DIM_AFTER;
+    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < v.dim_after;
     let power = v.charging || v.battery.is_none_or(|p| p >= UPDATE_MIN_BATTERY);
     let later = v.update_later.is_some_and(|t| t.elapsed() < UPDATE_LATER_FOR);
     let touched_again = v.update_asked.is_none_or(|t| v.touched > t);
@@ -5169,6 +5570,65 @@ mod tests {
     use crate::View;
     use std::time::Instant;
 
+    /// 屏上问装 app 那句：列全部权限，换同名的写多要的，中英文（ADR 0080 第 9 条）。
+    #[test]
+    fn install_note_lists_permissions() {
+        use qcore::apps::{Asks, InstallAsk, Replaces};
+        let dir = std::env::temp_dir().join(format!("qscreen-note-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/x")).unwrap();
+        std::fs::write(dir.join("a/x/app.toml"), "[app]\nname = \"x\"\nversion = \"1\"\ncommand = \"bin/x\"\nnetwork = true\nmic = true\n").unwrap();
+        let app = qcore::apps::installed(&qcore::apps::AppDirs { factory: dir.join("a"), user: dir.join("u") }).remove(0);
+        let all = Asks::of(&app);
+        let mic = Asks { market: qcore::market::Perms { mic: true, ..Default::default() }, ..Default::default() };
+        let q = |replaces, asks: &Asks, added: &Asks| InstallAsk { app: app.clone(), replaces, asks: asks.clone(), added: added.clone() };
+        en::set("zh");
+        assert_eq!(install_note(&q(None, &all, &all)), "电脑上装来的新 app。它要：上网、录音。");
+        assert_eq!(install_note(&q(None, &Asks::default(), &Asks::default())), "电脑上装来的新 app。不要任何权限。");
+        assert_eq!(install_note(&q(Some(Replaces::Other), &all, &mic)), "电脑上装来的，换掉已装的那个。它要：上网、录音。比原来多要：录音。");
+        assert_eq!(install_note(&q(Some(Replaces::Market), &all, &Asks::default())), "电脑上装来的，换掉集市装的那个。它要：上网、录音。");
+        en::set("en");
+        assert_eq!(install_note(&q(Some(Replaces::Other), &all, &mic)), "From your computer. It replaces the installed one. It needs: Internet, Record sound. New: Record sound.");
+        assert_eq!(install_head("X", true, "《", "》"), "Update X?");
+        en::set("zh");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 掌机的屏（720×480）上问装 app：权限多的时候那句折行，不出屏。QING_SHOTS=目录 存成 install-ask-*.png。
+    #[test]
+    fn install_ask_with_many_permissions_renders() {
+        let _theme = theme_lock();
+        if !std::path::Path::new(&fonts()[0]).is_file() {
+            eprintln!("没有字体（image/get-fonts.sh），跳过");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("qscreen-many-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/x")).unwrap();
+        std::fs::write(dir.join("a/x/app.toml"), "[app]\nname = \"x\"\nversion = \"1\"\ncommand = \"bin/x\"\n").unwrap();
+        let app = qcore::apps::installed(&qcore::apps::AppDirs { factory: dir.join("a"), user: dir.join("u") }).remove(0);
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut q = qui::Qui::new(720, 480, &fonts());
+        for lang in ["zh", "en"] {
+            let mut v = game_view(lang);
+            en::set(lang);
+            let mut a = qcore::apps::Asks::default();
+            a.market = qcore::market::Perms { network: true, location: true, mic: true, call: true, listen: 7342, lan: true, mdns: true, ..Default::default() };
+            a.background = true;
+            let mic = qcore::apps::Asks { market: qcore::market::Perms { mic: true, ..Default::default() }, ..Default::default() };
+            let note = install_note(&qcore::apps::InstallAsk { app: app.clone(), replaces: Some(qcore::apps::Replaces::Market), asks: a, added: mic });
+            install_ask_open(&mut v, "烈空战机".into(), note.clone(), true);
+            let tree = build(&v, "19:28", "", &PageData::default(), Form::Handheld, 0, true);
+            q.render(&tree.el, None);
+            if let Some(o) = &out {
+                q.save_png(&format!("{o}/install-ask-{lang}.png")).unwrap();
+            }
+            let mut s = String::new();
+            all_text(&tree.el, &mut s);
+            assert!(s.contains(&note), "{s}");
+        }
+        en::set("zh");
+    }
+
     /// 主题是全局的：画屏的用例一个一个跑，换了主题的不影响别的。
     fn theme_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -5217,6 +5677,63 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "再点：重启");
         act(&mut v, Act::PowerAsk, &bus, None);
         assert!(matches!(v.sys, Sys::PowerAsk { .. }), "关机：先问");
+    }
+
+    /// 系统页的三个开关（ADR 0080 第 1、6 条）：控制台开了写地址和口令、关了不写；自动升级、app 自动更新存进设置；
+    /// 关了自动升级，进系统页不自己查。
+    #[test]
+    fn system_page_switches_console_and_automatic_updates() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let store = Store::in_memory().unwrap();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        v.tab = Tab::Settings;
+        v.page = Page::System;
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let a = asked.clone();
+        v.update_req = Some(std::sync::Arc::new(move |r| a.lock().unwrap().push(r)));
+        v.market.on = true;
+        let set = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = set.clone();
+        v.console = Some(crate::ConsoleView { on: false, url: "http://10.0.2.15/".into(), code: "305918".into() });
+        v.console_set = std::sync::Arc::new(move |on| {
+            s2.lock().unwrap().push(on);
+            Ok("http://10.0.2.15/".into())
+        });
+        let text = |v: &View| {
+            let mut s = String::new();
+            all_text(&build(v, "20:14", "", &PageData::default(), Form::Desk, 0, true).el, &mut s);
+            s
+        };
+        let t = text(&v);
+        assert!(t.contains("控制台") && t.contains("关着") && !t.contains("305918"), "关着不写口令：{t}");
+        assert!(!t.contains("口令 305918"));
+        act(&mut v, Act::Console(true), &bus, Some(&store));
+        assert_eq!(*set.lock().unwrap(), vec![true]);
+        let t = text(&v);
+        assert!(t.contains("http://10.0.2.15/ · 口令 305918"), "{t}");
+        act(&mut v, Act::Console(false), &bus, Some(&store));
+        assert!(!v.console.as_ref().unwrap().on);
+
+        assert!(t.contains("自动升级") && t.contains("app 自动更新"), "{t}");
+        act(&mut v, Act::AutoUpdate(false), &bus, Some(&store));
+        act(&mut v, Act::AutoMarket(false), &bus, Some(&store));
+        assert!(!v.auto_update && !v.auto_market);
+        assert!(!store.switch(qcore::config::SETTING_UPDATE_AUTO, true) && !store.switch(qcore::config::SETTING_MARKET_AUTO, true));
+        act(&mut v, Act::Page(Page::System), &bus, Some(&store));
+        assert!(asked.lock().unwrap().is_empty(), "关了自动升级：进系统页不自己查");
+        act(&mut v, Act::Update(UpdateReq::Check), &bus, Some(&store));
+        assert_eq!(*asked.lock().unwrap(), vec![UpdateReq::Check], "点「检查」照样查");
+        act(&mut v, Act::AutoUpdate(true), &bus, Some(&store));
+        assert!(store.switch(qcore::config::SETTING_UPDATE_AUTO, false));
+
+        // 英文界面
+        v.lang = "en".into();
+        v.console.as_mut().unwrap().on = true;
+        let t = text(&v);
+        assert!(t.contains("Console") && t.contains("code 305918") && t.contains("Automatic updates") && t.contains("Automatic app updates"), "{t}");
     }
 
     /// 系统更新：进系统页查一次；在查的时候再点不重复；有新版点「升级」；写好了那页「以后」收起、B 收起、「重启」重启。
@@ -5367,6 +5884,24 @@ mod tests {
         assert_eq!(desk.tab, Tab::Home, "桌屏：照旧回家");
     }
 
+    /// 集市、项目页开在家这一栏上：按菜单键关掉它们回家，不是什么都不做（12-14 真机上详情页按 M 不动）。
+    #[test]
+    fn menu_key_leaves_market_and_projects() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("en");
+        v.tab = Tab::Home;
+        v.market_page = Some(market::MarketPage::Detail("2048".into()));
+        menu_key(&mut v, &bus);
+        assert_eq!((v.tab, v.market_page.is_none()), (Tab::Home, true), "集市详情页按：回家");
+        menu_key(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Settings, "回到家再按：开设置");
+        v.tab = Tab::Home;
+        v.projects_page = Some(projects::ProjectPage::List { top: 0 });
+        menu_key(&mut v, &bus);
+        assert!(v.projects_page.is_none(), "项目页按：回家");
+    }
+
     /// 后台的 app 叫人（ADR 0042）：盖在游戏上，游戏停着；B（CallBack）接着玩；A（CallGo）换到叫人的 app。
     /// 合着盖不叫；叫人的 app 自己就在前台也不叠。
     #[test]
@@ -5411,7 +5946,7 @@ mod tests {
         market::sync_nearby(&mut v);
         market::sync_nearby(&mut v);
         assert_eq!(take(), [market::MarketReq::Nearby(true)], "开了「附近」：只发一次");
-        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into(), "gone".into()] };
+        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into(), "gone".into()], own: vec![] };
         v.market.nearby = vec![ann.clone()];
         let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
         let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
@@ -5434,6 +5969,59 @@ mod tests {
         set_lid(&mut v, true);
         market::sync_nearby(&mut v);
         assert_eq!(take(), [market::MarketReq::Refresh], "合着盖不分享");
+    }
+
+    /// 附近的掌机上人自己做的游戏（ADR 0087）：排在集市的 app 后面；点进去是问话那页，写着从哪台掌机来的、没人审过；
+    /// 按「安装」才发请求；同名的装不了，没有「安装」。
+    #[test]
+    fn nearby_tab_asks_before_installing_a_game_someone_made() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("en");
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = sent.clone();
+        v.market_req = Arc::new(move |r| s2.lock().unwrap().push(r));
+        v.market.on = true;
+        v.market.list = Some(qcore::market::List::parse(br#"{"format":1,"seq":1,"apps":[{"name":"sky","version":"1.0.0"}]}"#).unwrap());
+        let take = || std::mem::take(&mut *sent.lock().unwrap());
+        let own = |name: &str, taken: bool| market::Own { name: name.into(), title: format!("My {name}"), version: "0.1.0".into(), taken, have: false };
+        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into()], own: vec![own("cat", false), own("dog", true)] };
+        act(&mut v, Act::Market(Some(market::MarketPage::Nearby { top: 0 })), &bus, None);
+        market::sync_nearby(&mut v);
+        take();
+        v.market.nearby = vec![ann.clone()];
+        let texts = |v: &View| {
+            let mut out = String::new();
+            all_text(&build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut out);
+            out
+        };
+        let acts = |v: &View| build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>();
+        let a = acts(&v);
+        assert!(a[3].starts_with("NearbyPick(\"sky\""), "集市的 app 在前：{a:?}");
+        assert!(a[4].starts_with("Market(Some(Own { name: \"cat\""), "自己做的在后：{a:?}");
+        assert!(texts(&v).contains("Homemade · Ann"), "{}", texts(&v));
+        // 传开以后另一台也有 cat：同名同版本的只列一格。
+        let bob = market::Peer { name: "Bob".into(), addr: "192.168.1.6:7350".into(), apps: vec![], own: vec![own("cat", false)] };
+        v.market.nearby.push(bob);
+        assert_eq!(acts(&v).iter().filter(|a| a.starts_with("Market(Some(Own { name: \"cat\"")).count(), 1, "{:?}", acts(&v));
+        v.market.nearby.pop();
+        let page = |n: &str| market::MarketPage::Own { name: n.into(), peer: ann.clone() };
+        act(&mut v, Act::Market(Some(page("cat"))), &bus, None);
+        market::sync_nearby(&mut v);
+        assert!(take().is_empty(), "看问话那页：还开着「附近」，没装");
+        let t = texts(&v);
+        assert!(t.contains("Install My cat?") && t.contains("from Ann nearby") && t.contains("Nobody has checked it"), "{t}");
+        assert_eq!(v.focus, Some(0), "选中框在「安装」上");
+        act(&mut v, Act::MarketGet("cat".into()), &bus, None);
+        assert_eq!(take(), [market::MarketReq::InstallOwn("cat".into(), ann.clone())], "按了「安装」才装");
+        assert_eq!(v.market_page, Some(market::MarketPage::Installing("cat".into())));
+        market::back(&mut v);
+        assert_eq!(v.market_page, Some(market::MarketPage::Nearby { top: 0 }), "B 回「附近」");
+        act(&mut v, Act::Market(Some(page("dog"))), &bus, None);
+        assert!(texts(&v).contains("already has an app with the same name"));
+        assert!(!acts(&v).iter().any(|a| a.starts_with("MarketGet")), "同名的装不了：没有「安装」");
+        market::back(&mut v);
+        assert_eq!(v.market_page, Some(market::MarketPage::Nearby { top: 0 }));
     }
 
     /// 集市的「网站」一栏（ADR 0081）：有蓝牙才有这一栏；设置里开了蓝牙、看着这一栏才叫运行时广播；
@@ -5469,8 +6057,28 @@ mod tests {
         let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
         let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
         assert_eq!(acts[4..], ["SiteAnswer(true)", "SiteAnswer(false)"], "{acts:?}");
+        // 息屏（ADR 0091）：在问、在传时不息；没人连着就息，息了关蓝牙，点亮重新开。
+        v.sys = Sys::None;
+        v.off_after = Some(std::time::Duration::from_secs(300));
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        v.touched = ago(1000);
+        dim(&mut v, false);
+        assert!(!v.screen_off, "在问装不装：不息屏");
         market::back(&mut v);
         assert_eq!(take(), [market::MarketReq::SiteAnswer(false)], "B 是不装");
+        v.market.site.opened = true;
+        dim(&mut v, false);
+        assert!(!v.screen_off, "网页在传：不息屏");
+        v.market.site.opened = false;
+        dim(&mut v, false);
+        assert!(v.screen_off);
+        market::sync_site(&mut v);
+        assert_eq!(take(), [market::MarketReq::Site(false)], "息了屏：关蓝牙");
+        assert!(v.market.site.code.is_empty());
+        screen_on(&mut v);
+        market::sync_site(&mut v);
+        assert_eq!(take(), [market::MarketReq::Site(true)], "点亮：重新开");
+        v.market.site.code = "654321".into();
         assert_eq!(v.market_page, Some(market::MarketPage::Site), "还在这一栏");
         v.market.site.note = "did not install".into();
         market::back(&mut v);
@@ -6170,12 +6778,29 @@ mod tests {
         let mut vb = v.clone();
         vb.sys = Sys::Booting;
         vb.boot_steps = vec![("内核".into(), true), ("状态盘".into(), true), ("联网".into(), false)];
+        let vb0 = vb.clone();
         cases.push(("pixel-boot", vb));
+        let mut vo = v.clone();
+        vo.sys = Sys::Off { reboot: false };
+        cases.push(("pixel-off", vo.clone()));
+        // 产品的开机、关机画面（ADR 0088）：名字和颜色从产品配置来。
+        let look = BootLook::from_cfg(&cfg.screen.boot).expect("产品配置写了 [screen.boot]");
+        let mut vpb = vb0;
+        vpb.boot = Some(look.clone());
+        cases.push(("pixel-boot-product", vpb));
+        let mut vpl = v.clone();
+        vpl.sys = Sys::Booting;
+        vpl.boot = Some(BootLook { name: "wardmend-box".into(), ..look.clone() });
+        cases.push(("pixel-boot-long-name", vpl));
+        vo.boot = Some(look);
+        cases.push(("pixel-off-product", vo.clone()));
+        vo.lang = "en".into();
+        cases.push(("pixel-off-product-en", vo));
         let mut vht = v.clone();
         vht.sys = Sys::Halted;
         cases.push(("pixel-halted", vht));
         let mut vi = v.clone();
-        vi.sys = Sys::InstallAsk { title: "烈空战机".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        vi.sys = Sys::InstallAsk { note: String::new(), update: false, title: "烈空战机".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         cases.push(("pixel-install", vi));
         // 英文界面（机型 game 默认）：家、菜单层、存档、系统页（第一页有语言那行）、问话、表。名字是清单的 title。
         let mut ve = v.clone();
@@ -6218,7 +6843,7 @@ mod tests {
         ves.page = Page::Wifi;
         ves.list_scroll = 0;
         ves.wifi.current = Some(("Home".into(), "192.168.1.20".into()));
-        ves.wifi.nearby = vec![crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, wpa2: true }, crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -80, wpa2: true }];
+        ves.wifi.nearby = vec![crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, kind: WifiKind::Password }, crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -80, kind: WifiKind::Password }];
         cases.push(("pixel-en-wifi", ves.clone()));
         // app 页：一页两行，行右边是「开」「卸载」，底下「往下翻」。四样都得在屏里（11-19 真机上底下的按钮被切掉了）。
         ves.page = Page::Apps;
@@ -6251,11 +6876,11 @@ mod tests {
         vep.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         cases.push(("pixel-en-power", vep));
         let mut vei = ve.clone();
-        vei.sys = Sys::InstallAsk { title: "Skyfire".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        vei.sys = Sys::InstallAsk { note: String::new(), update: false, title: "Skyfire".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         cases.push(("pixel-en-install", vei));
         let data = PageData {
             // 构建那行比屏宽（11-20 真机上版本折成两行，把「往下翻」压到屏底的常用键上）。
-            info: [("版本", "VibePlay 1.0.1"), ("构建", "qingos fe48ac1 · vibeplay ef13e28 · 比屏宽的提交也只占一行"), ("设备", "qing"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            info: [("版本", "VibePlay 1.0.1"), ("构建", "qingos fe48ac1 · vibeplay ef13e28 · 比屏宽的提交也只占一行"), ("设备", "qing"), ("模型", "mock"), ("时区", "+08:00")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             apps: [("courier", "Gale Courier", false), ("thunder", "Thunder Strike", false), ("skyfire", "Skyfire", false), ("vibebuddy", "VibeBuddy", true)]
                 .iter()
                 .map(|(n, t, r)| (n.to_string(), t.to_string(), "v0.1.0 · Built-in · Running · Online · Waits for connections on the local network · Also while not in front".to_string(), *r))
@@ -6345,7 +6970,7 @@ mod tests {
                         }
                         if extra {
                             vd.market.note = "装不了：取 https://api.vibeplay.korekore.ai/apps/block/0.1.0.vp：连不上".into();
-                            vd.market.from_peer = Some(crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:8080".into(), apps: vec!["block".into()] });
+                            vd.market.from_peer = Some(crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:8080".into(), apps: vec!["block".into()], own: vec![] });
                         }
                         vd.market_page = Some(crate::view::market::MarketPage::Detail("block".into()));
                         cases.push((format!("pixel-market-{tag}{}-{lang}", if extra { "-note" } else { "" }), vd));
@@ -6362,6 +6987,49 @@ mod tests {
                     vp.market_page = Some(page);
                     cases.push((format!("pixel-market-{tag}-{lang}"), vp));
                 }
+                // 多于一页（12-20）：翻页那一行以前在底下，格子放不下，「>」压到屏底的常用键上。三栏都查，第一页和第二页。
+                let mut vg = vm.clone();
+                let mut many = list.clone();
+                for i in 0..4 {
+                    let mut e = many.apps[0].clone();
+                    e.name = format!("more{i}");
+                    e.permissions = Default::default();
+                    many.apps.push(e);
+                }
+                vg.market.records = many.apps.iter().map(|e| (e.name.clone(), qcore::market::Record { version: e.version.clone(), ..Default::default() })).collect();
+                vg.market.nearby = vec![crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:7350".into(), apps: many.apps.iter().map(|e| e.name.clone()).collect(), own: vec![] }];
+                vg.market.list = Some(many);
+                for top in [0, 3] {
+                    for (tag, page) in [
+                        ("list", crate::view::market::MarketPage::List { installed: false, top }),
+                        ("installed", crate::view::market::MarketPage::List { installed: true, top }),
+                        ("nearby", crate::view::market::MarketPage::Nearby { top }),
+                    ] {
+                        let mut vp = vg.clone();
+                        vp.market_page = Some(page);
+                        cases.push((format!("pixel-market-{tag}-page{}-{lang}", top / 3 + 1), vp));
+                    }
+                }
+                // 附近的掌机上人自己做的游戏（ADR 0087）：「附近」一栏里的格子，问话那页的三种样子。
+                let own = |name: &str, title: &str, taken: bool, have: bool| crate::view::market::Own { name: name.into(), title: title.into(), version: "0.1.0".into(), taken, have };
+                let peer = crate::view::market::Peer {
+                    name: "dragon 的掌机".into(),
+                    addr: "10.0.0.2:7350".into(),
+                    apps: vec!["block".into()],
+                    own: vec![own("cat", "Rooftop Cat", false, false), own("dog", "Mochi", true, false), own("star", "Ten Stars Rocket", false, true)],
+                };
+                let mut vn = vm.clone();
+                vn.market.nearby = vec![peer.clone()];
+                for (tag, name, note) in [("new", "cat", false), ("taken", "dog", false), ("have", "star", false), ("failed", "cat", true)] {
+                    let mut vp = vn.clone();
+                    if note {
+                        vp.market.note = if lang == "zh" { "「下载」这一步没成，什么都没装。".into() } else { "The Download step failed. Nothing was installed.".into() };
+                    }
+                    vp.market_page = Some(crate::view::market::MarketPage::Own { name: name.into(), peer: peer.clone() });
+                    cases.push((format!("pixel-market-own-{tag}-{lang}"), vp));
+                }
+                vn.market_page = Some(crate::view::market::MarketPage::Nearby { top: 0 });
+                cases.push((format!("pixel-market-nearby-own-{lang}"), vn));
             }
         }
         // 在听（12-04 真机拍照）：屏矮，话筒圆、条、提示叠到了底下的按键行上。
@@ -6386,16 +7054,20 @@ mod tests {
                 let s = q.scale();
                 focus_ring(&mut q.canvas, area, s);
             }
-            assert!(name == "pixel-boot" || name.starts_with("pixel-market-installing") || name.starts_with("pixel-listening") || !hits.is_empty(), "{name}：有能按的");
+            assert!(name.starts_with("pixel-boot") || name.starts_with("pixel-off") || name.starts_with("pixel-market-installing") || name.starts_with("pixel-listening") || !hits.is_empty(), "{name}：有能按的");
             if let Some(d) = &out {
                 let mut big = vec![0u8; 720 * 480 * 4];
                 crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);
                 crate::pixmap(&big, (720, 480)).unwrap().save_png(format!("{d}/{name}.png")).unwrap();
             }
+            // 开机、关机是黑底：上面的标记和字是白的，不跟主题的 `hi`（这套主题里它是深紫，黑底上看不清）。
+            if name == "pixel-boot" || name == "pixel-off" {
+                assert!(q.pixels().chunks(4).any(|p| p[..3] == [255, 255, 255]), "{name}：黑底上有白的字");
+            }
             // 没有混出来的颜色：每个点都在主题的色板里，或者是封面上原有的（预乘 RGBA，底不透明）。封面放大没糊也在这里查。
             let stray = q.pixels().chunks(4).filter(|p| !palette.iter().any(|c| c.0 == p[0] && c.1 == p[1] && c.2 == p[2]) && cover_colors.binary_search(&[p[0], p[1], p[2]]).is_err()).count();
-            // 开机画面的黑洞是径向渐变，本来就有混出来的颜色。
-            assert!(name == "pixel-boot" || stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
+            // 开机、关机画面的黑洞是径向渐变，本来就有混出来的颜色。
+            assert!(name.starts_with("pixel-boot") || name.starts_with("pixel-off") || stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
         }
         assert!(over.is_empty(), "内容比给它的地方高，会压住别的：\n{}", over.join("\n"));
         qui::theme::set(qui::theme::Theme::DEFAULT);
@@ -7397,7 +8069,7 @@ mod tests {
         v.ring = Some(RingState::Working);
         v.heard = "登录好了，编吧。".into();
         v.stream.push_back(Shown { card: Card::kv("longzhi 登录好了，可以编了", vec![], ""), at: Instant::now(), when: "16:20".into() });
-        v.sys = Sys::InstallAsk { title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         let tree = build(&v, "16:20", "", &PageData::default(), Form::Handheld, 0, true);
         let mut s = String::new();
         all_text(&tree.el, &mut s);
@@ -8182,23 +8854,26 @@ col = [
         v.entry = Some(e);
         cases.push(("entry-portrait", v.clone()));
         v.entry = None;
-        // Wi‑Fi：连着一个，附近四个，有一个不是 WPA2。
-        let net = |ssid: &str, signal_dbm: i32, wpa2: bool| crate::WifiNet { ssid: ssid.into(), signal_dbm, wpa2 };
+        // Wi‑Fi：连着一个，附近四个：一个没有密码，一个要账号（连不了）。
+        let net = |ssid: &str, signal_dbm: i32, kind: WifiKind| crate::WifiNet { ssid: ssid.into(), signal_dbm, kind };
         v.page = Page::Wifi;
         v.wifi = crate::WifiView {
-            current: Some(("ByteTrade".into(), "192.168.1.34".into())),
-            nearby: vec![net("ByteTrade", -47, true), net("SINGTEL-97WD", -52, true), net("ByteTrade Guest", -60, false), net("楼下的网", -81, true)],
+            current: Some(("Home".into(), "192.168.1.34".into())),
+            nearby: vec![net("Home", -47, WifiKind::Password), net("Cafe-2F", -52, WifiKind::Account), net("Home Guest", -60, WifiKind::Open), net("楼下的网", -81, WifiKind::Password)],
             busy: None,
             note: String::new(),
             note_ok: false,
             login: false,
+            unsure: false,
+            ask: None,
+            ask_later: false,
         };
         cases.push(("settings-wifi", v.clone()));
         cases.push(("settings-wifi-portrait", v.clone()));
         let mut vb = v.clone();
-        vb.wifi.busy = Some("在连 SINGTEL-97WD…".into());
+        vb.wifi.busy = Some("在连 Cafe-2F…".into());
         cases.push(("settings-wifi-busy", vb));
-        let mut e = Entry::wifi("SINGTEL-97WD");
+        let mut e = Entry::wifi("Cafe-2F");
         e.fields[0].value = "abc12345".into();
         v.entry = Some(e);
         cases.push(("entry-wifi", v.clone()));
@@ -8271,7 +8946,7 @@ col = [
         (v.tabs, v.mic, v.touch, v.exit_top) = (false, false, true, true);
         v.tab = Tab::Settings;
         v.page = Page::Wifi;
-        v.wifi.nearby = (0..30).map(|i| crate::WifiNet { ssid: format!("net-{i:02}"), signal_dbm: -50 - i, wpa2: true }).collect();
+        v.wifi.nearby = (0..30).map(|i| crate::WifiNet { ssid: format!("net-{i:02}"), signal_dbm: -50 - i, kind: WifiKind::Password }).collect();
         let text_of = |v: &View| {
             let tree = build(v, "20:14", "", &PageData::default(), Form::Desk, 0, false);
             let mut text = String::new();
@@ -8316,7 +8991,7 @@ col = [
         assert_eq!(*got.lock().unwrap(), vec![WifiReq::Scan]);
         v.wifi.busy = None;
         // 点一个网络，口令太短：不连，说为什么。
-        act(&mut v, Act::WifiPick("ByteTrade".into()), &bus, None);
+        act(&mut v, Act::WifiPick("Home".into()), &bus, None);
         for c in "abc 123".chars() {
             act(&mut v, Act::Type(if c == ' ' { Key::Space } else { Key::Char(c) }), &bus, None);
         }
@@ -8331,9 +9006,37 @@ col = [
         // 够长了，按键盘的「完成」：口令原样交出去（空格也算），表收起，页上说在连。
         act(&mut v, Act::Type(Key::Char('4')), &bus, None);
         act(&mut v, Act::Type(Key::Done), &bus, None);
-        assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "ByteTrade".into(), psk: "abc 1234".into() }));
+        assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "Home".into(), psk: "abc 1234".into() }));
         assert!(v.entry.is_none());
-        assert_eq!(v.wifi.busy.as_deref(), Some("在连 ByteTrade…"));
+        assert_eq!(v.wifi.busy.as_deref(), Some("在连 Home…"));
+    }
+
+    /// 没有密码的 Wi‑Fi 点了就连，不出键盘；连不了的没有按钮，说为什么。
+    #[test]
+    fn open_wifi_joins_without_a_password() {
+        let _theme = theme_lock();
+        use std::sync::Mutex;
+        let got: Arc<Mutex<Vec<WifiReq>>> = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        let mut v = View { wifi_req: Arc::new(move |r| g.lock().unwrap().push(r)), tab: Tab::Settings, page: Page::Wifi, ..Default::default() };
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        let net = |ssid: &str, kind| crate::WifiNet { ssid: ssid.into(), signal_dbm: -50, kind };
+        v.wifi.nearby = vec![net("Hotel", WifiKind::Open), net("Corp", WifiKind::Account), net("New", WifiKind::Wpa3)];
+        let built = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let mut text = String::new();
+        all_text(&built.el, &mut text);
+        for want in ["没有密码", "要账号，不能连接", "只认 WPA3，不能连接"] {
+            assert!(text.contains(want), "{text}");
+        }
+        assert_eq!(built.actions.iter().filter(|(_, a)| matches!(a, Act::WifiPick(_))).count(), 1, "只有没有密码的那个能点");
+        v.wifi.current = Some(("Cafe".into(), "10.0.0.8".into()));
+        (v.wifi.login, v.wifi.unsure) = (true, true);
+        act(&mut v, Act::WifiPick("Hotel".into()), &Bus::new(), None);
+        assert!(v.entry.is_none(), "不出键盘");
+        assert_eq!((&v.wifi.current, v.wifi.login, v.wifi.unsure), (&None, false, false), "原来那个网的勾和登录都摘掉");
+        assert_eq!(v.wifi.busy.as_deref(), Some("在连 Hotel…"));
+        assert_eq!(*got.lock().unwrap(), vec![WifiReq::Join { ssid: "Hotel".into(), psk: String::new() }]);
     }
 
     /// 连着的 Wi‑Fi 要网页登录：家上挂横条，点了去 Wi‑Fi 页；设置里那行也这么写。断了网就只说没有网络。
@@ -8363,6 +9066,82 @@ col = [
         v.lang = "en".into();
         v.offline = false;
         assert!(text(&v).contains("Wi‑Fi needs a web sign-in"), "{}", text(&v));
+    }
+
+    /// 英文界面上，登录页的关按钮和键盘的标题也是英文。键盘由浏览器进程叫出来，不在画的那一帧里：
+    /// 叫它的线程上还没设过语言。
+    #[test]
+    fn web_page_and_its_keyboard_are_in_english() {
+        let _theme = theme_lock();
+        let mut v = View { lang: "en".into(), ..Default::default() };
+        v.sys = Sys::None;
+        v.web.on = true;
+        let view = Arc::new(std::sync::Mutex::new(v));
+        let text = || {
+            let mut t = String::new();
+            all_text(&build(&view.lock().unwrap(), "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut t);
+            t
+        };
+        let page = text();
+        assert!(page.contains("Close") && !page.contains("Turn off"), "{page}");
+        let web = crate::WebHandle { view: view.clone() };
+        std::thread::spawn(move || web.input("text", "")).join().unwrap();
+        let keys = text();
+        assert!(keys.contains("Enter text") && !keys.contains("输入"), "{keys}");
+    }
+
+    /// 人刚点了加入的 Wi‑Fi 要登录：登录页自己打开（ADR 0079 第 17 条）。人在做别的就不打断。
+    #[test]
+    fn the_sign_in_page_opens_by_itself_only_where_the_person_waits_for_it() {
+        use crate::WebReq;
+        let got: Arc<std::sync::Mutex<Vec<WebReq>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fresh = || {
+            let mut v = View { tab: Tab::Settings, page: Page::Wifi, sys: Sys::None, ..Default::default() };
+            v.web.can = true;
+            let g = got.clone();
+            v.web_req = Arc::new(move |r| g.lock().unwrap().push(r));
+            v
+        };
+        let mut v = fresh();
+        assert!(open_login(&mut v) && v.web.on, "还在 Wi‑Fi 页");
+        assert!(!open_login(&mut v), "已经开着：不重开，填了一半的不丢");
+        let mut v = fresh();
+        v.tab = Tab::Home;
+        assert!(open_login(&mut v), "回到家了");
+        assert_eq!(*got.lock().unwrap(), [WebReq::Open, WebReq::Open]);
+
+        let busy: [(&str, fn(&mut View)); 6] = [
+            ("没带浏览器", |v| v.web.can = false),
+            ("在别的设置页", |v| v.page = Page::System),
+            ("开着一个 app 的页", |v| (v.tab, v.fore) = (Tab::Home, Some(("wifi".into(), "aps".into())))),
+            ("在打字", |v| v.entry = Some(Entry::place())),
+            ("全部停下", |v| v.sys = Sys::Halted),
+            ("屏睡着", |v| v.asleep = true),
+        ];
+        for (what, set) in busy {
+            let mut v = fresh();
+            set(&mut v);
+            assert!(!open_login(&mut v) && !v.web.on, "{what}");
+        }
+        assert_eq!(got.lock().unwrap().len(), 2);
+    }
+
+    /// 一直查不出来：Wi‑Fi 页写一行，中英文。
+    #[test]
+    fn no_internet_answer_has_a_row() {
+        let _theme = theme_lock();
+        let mut v = View { tab: Tab::Settings, page: Page::Wifi, sys: Sys::None, lang: "zh".into(), ..Default::default() };
+        v.wifi.current = Some(("Hotel".into(), "10.0.0.8".into()));
+        let text = |v: &View| {
+            let mut t = String::new();
+            all_text(&build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut t);
+            t
+        };
+        assert!(!text(&v).contains("外网没有回答"));
+        v.wifi.unsure = true;
+        assert!(text(&v).contains("外网没有回答"), "{}", text(&v));
+        v.lang = "en".into();
+        assert!(text(&v).contains("No internet answer") && text(&v).contains("every minute"), "{}", text(&v));
     }
 
     /// 带着浏览器的设备（ADR 0079）：横条点了开浏览器的页；点输入框出键盘，填完交给浏览器；关闭收起。
@@ -8399,7 +9178,7 @@ col = [
         assert_eq!(t.canvases.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), [crate::WEB_CANVAS]);
         assert!(t.actions.iter().any(|(_, a)| matches!(a, Act::WebTap)));
         let page = text(&v);
-        assert!(page.contains("酒店 Wi‑Fi") && page.contains("gw.hotel.example") && page.contains("关闭") && page.contains("返回"), "{page}");
+        assert!(page.contains("登录 Hotel") && page.contains("gw.hotel.example") && page.contains("关闭") && page.contains("返回"), "{page}");
         // 浏览器说人点了口令的那一格：出键盘。打两个字，完成：交给浏览器，键盘收起。
         v.entry = Some(Entry::web("password", ""));
         assert!(!web_front(&v), "键盘开着时点屏不归网页");
@@ -8422,6 +9201,9 @@ col = [
         act(&mut v, Act::WebClose, &Bus::new(), None);
         assert!(!v.web.on);
         assert_eq!(*got.lock().unwrap(), vec![WebReq::Open, WebReq::Text("ab".into()), WebReq::Blur, WebReq::Back, WebReq::Close]);
+        // 关了，还没登录成：弹窗问再试不试。
+        assert_eq!(v.wifi.ask, Some(LoginAsk::Failed));
+        act(&mut v, Act::LoginLater, &Bus::new(), None);
         // Wi‑Fi 页上也有去登录的按钮。
         v.tab = Tab::Settings;
         v.page = Page::Wifi;
@@ -8452,8 +9234,68 @@ col = [
         v.wifi.current = Some(("Hotel".into(), "10.0.0.8".into()));
         v.wifi.login = true;
         assert!(matches!(tap_head(&v), Some(Act::WifiOpen)));
+        // 带着浏览器的有弹窗：顶上那行不再写。
         v.web.can = true;
-        assert!(matches!(tap_head(&v), Some(Act::WebOpen)));
+        assert!(tap_head(&v).is_none());
+    }
+
+    /// 要网页登录的弹窗（ADR 0079 第 20 条）：什么时候出来，每个回答做什么。
+    #[test]
+    fn the_sign_in_popup() {
+        use crate::WebReq;
+        use std::sync::Mutex;
+        let _theme = theme_lock();
+        let (wifi, web): (Arc<Mutex<Vec<WifiReq>>>, Arc<Mutex<Vec<WebReq>>>) = Default::default();
+        let (gi, ge) = (wifi.clone(), web.clone());
+        let mut v = View { sys: Sys::None, lang: "en".into(), wifi_req: Arc::new(move |r| gi.lock().unwrap().push(r)), web_req: Arc::new(move |r| ge.lock().unwrap().push(r)), ..Default::default() };
+        v.wifi.current = Some(("Hotel".into(), "10.0.0.8".into()));
+        v.wifi.login = true;
+        let tree = |v: &View| build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let text = |v: &View| {
+            let mut t = String::new();
+            all_text(&tree(v).el, &mut t);
+            t
+        };
+        let has = |v: &View, want: fn(&Act) -> bool| tree(v).actions.iter().any(|(_, a)| want(a));
+        // 没带浏览器的不弹：登录不了。开机时先测完网、后知道有浏览器的，补上。
+        ask_login(&mut v);
+        assert!(!text(&v).contains("Sign in to use"));
+        v.web.can = true;
+        assert!(text(&v).contains("Sign in to use Hotel"), "{}", text(&v));
+        assert!(has(&v, |a| matches!(a, Act::WebOpen)) && has(&v, |a| matches!(a, Act::LoginLater)) && !has(&v, |a| matches!(a, Act::Tab(_))), "底下的页点不到");
+        // 在用 app、在别的设置页：不盖上去，回来了再弹。
+        v.fore = Some(("wifi".into(), "aps".into()));
+        assert!(!text(&v).contains("Sign in to use"));
+        v.fore = None;
+        assert!(text(&v).contains("Sign in to use"));
+        // 以后再说：这次连接里不再弹。机身的回去键也是它。
+        assert!(matches!(nav(&mut v, crate::input::KEY_B, &[], &[]), Some((_, Act::LoginLater))));
+        act(&mut v, Act::LoginLater, &Bus::new(), None);
+        ask_login(&mut v);
+        assert_eq!(v.wifi.ask, None);
+        // 登录页开了又关，没登录成：再试一次会重连。重连时没有按钮。
+        act(&mut v, Act::WebOpen, &Bus::new(), None);
+        act(&mut v, Act::WebClose, &Bus::new(), None);
+        assert!(text(&v).contains("Still not signed in") && text(&v).contains("Other Wi‑Fi"), "{}", text(&v));
+        act(&mut v, Act::LoginRetry, &Bus::new(), None);
+        assert_eq!(*wifi.lock().unwrap(), [WifiReq::Rejoin]);
+        assert!(text(&v).contains("Reconnecting") && !has(&v, |a| matches!(a, Act::LoginRetry)), "{}", text(&v));
+        // 重连好了，登录页自己打开，弹窗收起。
+        assert!(open_login(&mut v) && v.web.on && v.wifi.ask.is_none());
+        // 登录成了：说一声，到时候收起。
+        v.web.on = false;
+        v.wifi.login = false;
+        login_over(&mut v, true);
+        assert!(text(&v).contains("You're online") && v.online_until.is_some(), "{}", text(&v));
+        // 走有线：没有 Wi‑Fi 可重连，只重开登录页。
+        v.wifi.current = None;
+        v.wifi.ask = Some(LoginAsk::Failed);
+        act(&mut v, Act::LoginRetry, &Bus::new(), None);
+        assert!(v.web.on && wifi.lock().unwrap().len() == 1);
+        // 一直能上网的，不说。
+        let mut v = View::default();
+        login_over(&mut v, false);
+        assert_eq!(v.wifi.ask, None);
     }
 
 
@@ -8502,6 +9344,7 @@ col = [
         let mut v = View::default();
         v.sys = Sys::None;
         v.lang = lang.into();
+        v.console = Some(test_console());
         v.home_full = true;
         v.mic = false;
         v.touch = false;
@@ -8540,7 +9383,7 @@ col = [
             v
         };
         let data = PageData {
-            info: [("设备", "qing"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            info: [("设备", "qing"), ("模型", "mock"), ("时区", "+08:00")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             apps: vec![
                 ("skyfire".into(), base.app_titles[2].1.clone(), { en::set(lang); let m = format!("v0.1.0 · {} · {} · {}", tr("后装"), tr("在跑"), tr("无网")); en::set("zh"); m }, true),
                 ("full-block".into(), "full-block".into(), "v0.1.0".into(), false),
@@ -8606,9 +9449,9 @@ col = [
         cases.push(("system-dev", v));
         set.page = Page::Wifi;
         set.wifi.nearby = vec![
-            crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, wpa2: true },
-            crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -65, wpa2: true },
-            crate::WifiNet { ssid: "Open".into(), signal_dbm: -80, wpa2: false },
+            crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, kind: WifiKind::Password },
+            crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -65, kind: WifiKind::Password },
+            crate::WifiNet { ssid: "Open".into(), signal_dbm: -80, kind: WifiKind::Open },
         ];
         cases.push(("wifi", set.clone()));
         let mut v = set.clone();
@@ -8638,7 +9481,7 @@ col = [
         v.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         cases.push(("power", v));
         let mut v = base.clone();
-        v.sys = Sys::InstallAsk { title: base.app_titles[2].1.clone(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: base.app_titles[2].1.clone(), until: Instant::now() + std::time::Duration::from_secs(60) };
         cases.push(("install", v));
         let mut v = base.clone();
         v.sys = Sys::Booting;
@@ -8698,7 +9541,12 @@ col = [
 
     /// 码客龙 Long Mini（机型 longmini）的样子：桌屏横着用，有触摸、麦克风和那排入口，设置全列。
     fn longmini_view(lang: &str) -> View {
-        View { sys: Sys::None, lang: lang.into(), touch: true, mic: true, tabs: true, home_full: false, settings: vec![], app_titles: vec![("oraki".into(), "Oraki".into())], ..Default::default() }
+        View { sys: Sys::None, lang: lang.into(), touch: true, mic: true, tabs: true, home_full: false, settings: vec![], app_titles: vec![("oraki".into(), "Oraki".into())], console: Some(test_console()), ..Default::default() }
+    }
+
+    /// 开着的控制台（系统页那行、家底下那行）。
+    fn test_console() -> crate::ConsoleView {
+        crate::ConsoleView { on: true, url: "http://10.0.2.15/".into(), code: "123456".into() }
     }
 
     /// 机型 longmini 画得到的每一屏（字照英文的样子给）：名字和这一屏的全部字。
@@ -8707,7 +9555,7 @@ col = [
         let bus = qcore::Bus::new();
         let base = longmini_view(lang);
         let data = PageData {
-            info: [("版本", "0.9.0"), ("构建", "abc123"), ("设备", "longmini"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            info: [("版本", "0.9.0"), ("构建", "abc123"), ("设备", "longmini"), ("模型", "mock"), ("时区", "+08:00")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             grants: vec![(1, "lamp.set".into(), "user:dragon · always · 12-10 09:00".into(), true), (2, "net.fetch".into(), "agent:oraki · once · 12-10 09:01".into(), false)],
             facts: vec![(1, "Likes green tea".into(), "user".into(), "12-10".into())],
             apps: vec![("oraki".into(), "Oraki".into(), "v0.1.0 · added · running · network".into(), true), ("clock".into(), "Clock".into(), "v0.1.0 · built-in · stopped · no network".into(), false)],
@@ -8732,7 +9580,7 @@ col = [
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         v.said = "Hello there. How can I help?".into();
         v.flash = Some(("Lamp → 30%".into(), Instant::now() + std::time::Duration::from_secs(5)));
-        v.footer = "控制台 http://10.0.2.15/  口令 123456".into();
+        v.console = Some(test_console());
         v.ring = Some(RingState::Thinking);
         push("home", v);
         push("home-empty", base.clone());
@@ -8827,13 +9675,13 @@ col = [
         v.update.busy = None;
         v.update.note = "升级没成：network down".into();
         push("system-update-note", v);
-        // Wi‑Fi：连着一个，附近三个（一个不是 WPA2）；在连；一个都没扫到；填口令。
+        // Wi‑Fi：连着一个，附近三个（一个没有密码）；在连；一个都没扫到；填口令。
         let mut w = set.clone();
         w.page = Page::Wifi;
         w.wifi.nearby = vec![
-            crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, wpa2: true },
-            crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -65, wpa2: true },
-            crate::WifiNet { ssid: "Open".into(), signal_dbm: -80, wpa2: false },
+            crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, kind: WifiKind::Password },
+            crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -65, kind: WifiKind::Password },
+            crate::WifiNet { ssid: "Open".into(), signal_dbm: -80, kind: WifiKind::Open },
         ];
         push("wifi", w.clone());
         let mut v = w.clone();
@@ -8933,7 +9781,7 @@ col = [
         v.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         push("power-ask", v);
         let mut v = base.clone();
-        v.sys = Sys::InstallAsk { title: "Oraki".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: "Oraki".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         push("install", v);
         for urgent in [false, true] {
             let mut v = base.clone();
@@ -9212,7 +10060,7 @@ col = [
         let ask = |v: &mut View| {
             let (tx, rx) = std::sync::mpsc::channel();
             *crate::INSTALL_REPLY.lock().unwrap() = Some(tx);
-            install_ask_open(v, "抓星星".into());
+            install_ask_open(v, "抓星星".into(), String::new(), false);
             rx
         };
         // A 选「装」：回 true，问话收起。
@@ -9228,7 +10076,7 @@ col = [
         assert_eq!((rx.try_recv().ok(), &v.sys), (Some(false), &Sys::None));
         // 没人按：到点收起，问的那头马上知道（不用等到自己超时）。
         let rx = ask(&mut v);
-        v.sys = Sys::InstallAsk { title: "抓星星".into(), until: Instant::now() - std::time::Duration::from_secs(1) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: "抓星星".into(), until: Instant::now() - std::time::Duration::from_secs(1) };
         power_tick(&mut v);
         assert_eq!(v.sys, Sys::None);
         assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
@@ -9272,6 +10120,26 @@ col = [
         assert!(matches!(rx.try_recv(), Ok(Event::Quit)));
     }
 
+    /// 产品的开机、关机画面（ADR 0088）：写产品名，也写 QingOS。没写名字是系统自己的。颜色写错了用黑底白字。
+    #[test]
+    fn product_boot_screen_names_the_product_and_the_system() {
+        let _theme = theme_lock();
+        let cfg = |name: &str, bg: &str| qcore::config::BootCfg { name: name.into(), background: bg.into(), ..Default::default() };
+        assert_eq!(BootLook::from_cfg(&cfg(" ", "#FFD23F")), None);
+        let bad = BootLook::from_cfg(&cfg("VibePlay", "yellow")).unwrap();
+        assert_eq!((bad.bg, bad.ink), (Color::rgb(0, 0, 0), ON_DARK));
+        let mut v = View { boot: Some(bad), ..View::default() };
+        for epaper in [false, true] {
+            v.epaper = epaper;
+            for sys in [Sys::Booting, Sys::Off { reboot: false }, Sys::Off { reboot: true }] {
+                v.sys = sys;
+                let mut text = String::new();
+                all_text(&build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut text);
+                assert!(text.contains("VibePlay") && text.contains("QingOS"), "{:?}：{text}", v.sys);
+            }
+        }
+    }
+
     /// 电子纸断电以后留着最后一屏：关机画面写「已关机」和怎么开机，不写「正在关机」。带背光的屏不变。
     #[test]
     fn epaper_off_screen_says_how_to_turn_on() {
@@ -9287,6 +10155,69 @@ col = [
         s.clear();
         all_text(&off_screen(&v, true), &mut s);
         assert!(s.contains("正在重启"), "{s}");
+    }
+
+    /// 合盖休眠（rg34xxsp，12-15）：机型开了才睡；盖子合 3 秒才睡；醒了盖子还合着，再过 3 秒才再睡；开着盖不睡。
+    #[test]
+    fn lid_sleep_waits_and_does_not_loop() {
+        let mut v = View::default();
+        v.sys = Sys::None;
+        let t0 = Instant::now();
+        set_lid(&mut v, true);
+        let shut = v.lid_at.unwrap();
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER), "机型没开合盖休眠");
+        v.lid_sleep = true;
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER - std::time::Duration::from_millis(1)), "刚合上");
+        assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER));
+        v.slept_at = Some(shut + LID_SLEEP_AFTER);
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER + std::time::Duration::from_secs(1)), "刚醒");
+        assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER * 2), "醒了盖子还合着：再睡");
+        set_lid(&mut v, false);
+        assert!(!lid_sleep_due(&v, t0 + std::time::Duration::from_secs(60)), "盖子开着");
+    }
+
+    /// 产品关了屏上的开关（docs/adr/0084 第 2、3 条）：关着时系统页上没有这一行，点也不问；
+    /// 开发者口令对了才到系统页问，人按「开启」才开。开着时这一行在，能关。
+    #[test]
+    fn dev_mode_without_screen_toggle_opens_only_by_unlock() {
+        let _theme = theme_lock();
+        use std::sync::Mutex;
+        // 系统页最后一屏上的字。
+        let last = |v: &View| {
+            let mut v = v.clone();
+            v.list_scroll = usize::MAX;
+            let tree = build(&v, "16:58", "11 月 27 日 · 周五", &PageData::default(), Form::Desk, 0, true);
+            let mut text = String::new();
+            all_text(&tree.el, &mut text);
+            text
+        };
+        let got: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        v.dev_screen = false;
+        let g = got.clone();
+        v.dev_set = Arc::new(move |on| {
+            g.lock().unwrap().push(on);
+            Ok(())
+        });
+        let bus = Bus::new();
+        v.tab = Tab::Settings;
+        v.page = Page::System;
+        assert!(!last(&v).contains("开发者模式"), "{}", last(&v));
+        act(&mut v, Act::Dev(true), &bus, None);
+        assert!(!v.dev_ask);
+        // 口令对了：到系统页最后，问一句。
+        v.tab = Tab::Home;
+        dev_ask_open(&mut v);
+        assert!(v.tab == Tab::Settings && v.page == Page::System && v.dev_ask);
+        assert!(last(&v).contains("能拿 root"), "{}", last(&v));
+        act(&mut v, Act::Dev(true), &bus, None);
+        assert_eq!(*got.lock().unwrap(), vec![true]);
+        // 开着：这一行也不在。关在控制台。
+        v.dev = true;
+        v.dev_ask = false;
+        assert!(!last(&v).contains("串口上 /sh"), "{}", last(&v));
     }
 
     #[test]
@@ -9454,6 +10385,89 @@ col = [
         v.sys = Sys::Booting;
         dim(&mut v, false);
         assert_eq!(brightness(&v), 1.0);
+    }
+
+    /// 息屏（ADR 0091）：没人碰够久就关背光；充电、有人要看时不息；第一下按键只点亮，松开以前不给 app。
+    #[test]
+    fn screen_turns_off_and_the_first_key_only_lights_it() {
+        let _theme = theme_lock();
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        let mut v = game_view("en");
+        v.sys = Sys::None;
+        v.touched = ago(1000);
+        dim(&mut v, false);
+        assert!(!v.screen_off && brightness(&v) > 0.0, "机型没写就不息屏");
+        v.off_after = Some(std::time::Duration::from_secs(300));
+        v.touched = ago(299);
+        dim(&mut v, false);
+        assert!(!v.screen_off);
+        v.touched = ago(301);
+        dim(&mut v, false);
+        assert!(v.screen_off);
+        assert_eq!(brightness(&v), 0.0);
+        assert_eq!(wake_keys(&mut v, 0, 0), 0);
+        assert!(v.screen_off, "没按键不亮");
+        // 按 A：只点亮。
+        assert_eq!(wake_keys(&mut v, crate::input::KEY_A, crate::input::KEY_A), 0, "这一下不算");
+        dim(&mut v, false);
+        assert!(!v.screen_off && brightness(&v) > 0.0);
+        assert_eq!(v.wake_held, crate::input::KEY_A, "松开以前不给 app");
+        assert_eq!(wake_keys(&mut v, crate::input::KEY_B, crate::input::KEY_A | crate::input::KEY_B), crate::input::KEY_B, "亮了以后按别的照常");
+        assert_eq!(wake_keys(&mut v, 0, 0), 0);
+        assert_eq!(v.wake_held, 0);
+        // 插着充电线不息屏。
+        v.touched = ago(1000);
+        v.charging = true;
+        dim(&mut v, false);
+        assert!(!v.screen_off);
+        v.charging = false;
+        // 守门人在问：亮着。
+        v.ask = "?".into();
+        dim(&mut v, false);
+        assert!(!v.screen_off);
+        v.ask.clear();
+        dim(&mut v, false);
+        assert!(v.screen_off);
+        // 后台的 app 叫人：点亮。它自己就在前台也一样。
+        call_person(&mut v, "timer", "x", "x");
+        assert!(!v.screen_off && v.calling.is_some());
+        v.calling = None;
+        open_full(&mut v, "skyfire");
+        v.touched = ago(1000);
+        dim(&mut v, false);
+        assert!(v.screen_off);
+        call_person(&mut v, "skyfire", "x", "x");
+        assert!(!v.screen_off && v.calling.is_none());
+    }
+
+    /// 合盖断 Wi‑Fi（ADR 0091）：合够 10 秒才断，打开马上连；充电、升级时不断。
+    #[test]
+    fn lid_rests_wifi() {
+        let _theme = theme_lock();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = log.clone();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.net_rest = Some(std::sync::Arc::new(move |on| l.lock().unwrap().push(on)));
+        set_lid(&mut v, true);
+        let shut = v.lid_at.unwrap();
+        net_rest_tick(&mut v, shut + LID_NET_AFTER - std::time::Duration::from_millis(1));
+        assert!(log.lock().unwrap().is_empty(), "合一下就开的不断");
+        v.update.busy = Some("x".into());
+        net_rest_tick(&mut v, shut + LID_NET_AFTER);
+        assert!(log.lock().unwrap().is_empty(), "正在升级不断");
+        v.update.busy = None;
+        net_rest_tick(&mut v, shut + LID_NET_AFTER);
+        net_rest_tick(&mut v, shut + LID_NET_AFTER * 2);
+        assert_eq!(*log.lock().unwrap(), [true], "只说一次");
+        v.charging = true;
+        net_rest_tick(&mut v, shut + LID_NET_AFTER * 2);
+        assert_eq!(*log.lock().unwrap(), [true, false], "插上充电线就连回来");
+        v.charging = false;
+        net_rest_tick(&mut v, shut + LID_NET_AFTER * 2);
+        set_lid(&mut v, false);
+        net_rest_tick(&mut v, shut + LID_NET_AFTER * 2);
+        assert_eq!(*log.lock().unwrap(), [true, false, true, false], "打开就连");
     }
 
     #[test]
@@ -9758,7 +10772,7 @@ col = [
         let s = text_of(&v);
         assert!(s.contains("要用远端的模型，可以吗") && s.contains("A 可以 · X 以后都行 · B 取消") && !s.contains("B 返回"), "{s}");
         v.ask_card = None;
-        v.sys = Sys::InstallAsk { title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         assert_eq!(chat::answer(&v, crate::input::KEY_A), Some(Answer::Install(true)));
         assert_eq!(chat::answer(&v, crate::input::KEY_B), Some(Answer::Install(false)));
     }
@@ -9790,7 +10804,7 @@ col = [
         for (name, set) in cases {
             let mut v = chat_view();
             set(&mut v);
-            install_ask_open(&mut v, "贪吃蛇".into());
+            install_ask_open(&mut v, "贪吃蛇".into(), String::new(), false);
             let tree = build(&v, "16:20", "", &PageData::default(), Form::Handheld, 0, true);
             let mut s = String::new();
             all_text(&tree.el, &mut s);
@@ -9856,7 +10870,7 @@ col = [
         assert!(shot(&mut v, "talk").contains("松开发送"));
         v.talk_held = None;
         v.ring = Some(RingState::Working);
-        install_ask_open(&mut v, "烈空战机".into());
+        install_ask_open(&mut v, "烈空战机".into(), String::new(), false);
         assert!(shot(&mut v, "install").contains("安装《烈空战机》吗"));
         v.sys = Sys::None;
         v.ask_card = Some(Card::ask("要用远端的模型改代码，可以吗", Some("这一次".into()), &[("A", "可以"), ("B", "以后都行"), ("C", "取消")], "要用远端"));

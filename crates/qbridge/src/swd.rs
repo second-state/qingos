@@ -102,7 +102,7 @@ impl<P: Pins> Swd<P> {
         let t = Instant::now();
         while self.dp_read(DP_CTRL)? & 0xA000_0000 != 0xA000_0000 {
             if t.elapsed() > Duration::from_millis(200) {
-                bail!("调试口没上电");
+                bail!("the debug port did not power up");
             }
         }
         self.dp_write(DP_SELECT, 0)?;
@@ -128,7 +128,7 @@ impl<P: Pins> Swd<P> {
                 self.write_bits(0, 8)?;
                 // 出错了：清掉 sticky 位，下一次还能用。
                 self.dp_write(DP_ABORT, 0x1E).ok();
-                bail!("SWD 没应答（ACK {ack:03b}）");
+                bail!("no SWD reply (ACK {ack:03b})");
             }
             if read {
                 let v = self.read_bits(33)?;
@@ -136,7 +136,7 @@ impl<P: Pins> Swd<P> {
                 self.write_bits(0, 2)?;
                 let data = v as u32;
                 if (data.count_ones() & 1) as u64 != v >> 32 {
-                    bail!("SWD 读到的校验不对");
+                    bail!("bad parity on an SWD read");
                 }
                 return Ok(data);
             }
@@ -146,7 +146,7 @@ impl<P: Pins> Swd<P> {
             self.write_bits(0, 2)?;
             return Ok(0);
         }
-        bail!("SWD 一直让等")
+        bail!("SWD keeps answering WAIT")
     }
 
     fn dp_read(&mut self, a: u8) -> Result<u32> {
@@ -241,7 +241,7 @@ impl Chip {
         match s.trim() {
             "" | "stm32u5" => Ok(Chip::U5),
             "stm32g4" => Ok(Chip::G4),
-            other => bail!("[bridge] mcu_chip 不认得 {other}：只有 stm32u5、stm32g4"),
+            other => bail!("[bridge] mcu_chip {other} is unknown. Use stm32u5 or stm32g4"),
         }
     }
 
@@ -326,18 +326,18 @@ fn check<P: Pins>(s: &mut Swd<P>, chip: Chip) -> Result<Regs> {
     match chip {
         Chip::U5 => {
             if s.read32(FLASH + 0x40)? & (1 << 31) != 0 {
-                bail!("MCU 开着 TrustZone，擎不会刷");
+                bail!("TrustZone is on in the MCU. QingOS cannot flash it");
             }
             Ok(Regs::U5)
         }
         Chip::G4 => {
             let id = s.read32(G4_IDCODE)? & 0xFFF;
             if id != G4_CAT3 {
-                bail!("MCU 的编号是 {id:#05X}，不是 512 KB 的 STM32G4（{G4_CAT3:#05X}）：[bridge] mcu_chip 写对了吗");
+                bail!("the MCU ID is {id:#05X}, not a 512 KB STM32G4 ({G4_CAT3:#05X}). Check [bridge] mcu_chip");
             }
             let optr = s.read32(FLASH + 0x20)?;
             if optr & 0xFF != 0xAA {
-                bail!("MCU 开着读保护（RDP {:#04X}），擎不会刷", optr & 0xFF);
+                bail!("read protection is on in the MCU (RDP {:#04X}). QingOS cannot flash it", optr & 0xFF);
             }
             Ok(Regs::g4(optr & G4_DBANK != 0))
         }
@@ -350,8 +350,8 @@ pub fn flash<P: Pins>(pins: P, chip: Chip, images: &[Image], note: &mut dyn FnMu
     // 拉着复位连上，停在复位后的第一条指令：MCU 上跑的程序碰不到闪存。
     s.p.reset(true)?;
     std::thread::sleep(Duration::from_millis(10));
-    let id = s.connect().context("连 MCU 的调试口")?;
-    note(&format!("调试口连上了（DPIDR {id:08X}）"));
+    let id = s.connect().context("connect to the MCU debug port")?;
+    note(&format!("debug port connected (DPIDR {id:08X})"));
     s.write32(DHCSR, 0xA05F_0003)?;
     let demcr = s.read32(DEMCR)?;
     s.write32(DEMCR, demcr | 1)?;
@@ -360,7 +360,7 @@ pub fn flash<P: Pins>(pins: P, chip: Chip, images: &[Image], note: &mut dyn FnMu
     let t = Instant::now();
     while s.read32(DHCSR)? & (1 << 17) == 0 {
         if t.elapsed() > Duration::from_millis(500) {
-            bail!("MCU 停不住");
+            bail!("cannot halt the MCU");
         }
     }
     let r = check(&mut s, chip)?;
@@ -371,11 +371,11 @@ pub fn flash<P: Pins>(pins: P, chip: Chip, images: &[Image], note: &mut dyn FnMu
         let mut now = vec![0u32; w.len()];
         s.read_block(img.addr, &mut now)?;
         if now == w {
-            note(&format!("{:#010X} 上的 {} 字节和要刷的一样，不写", img.addr, img.data.len()));
+            note(&format!("{:#010X}: {} bytes are the same, not written", img.addr, img.data.len()));
             written.push(false);
             continue;
         }
-        note(&format!("{:#010X}：擦了写 {} 字节", img.addr, img.data.len()));
+        note(&format!("{:#010X}: erasing and writing {} bytes", img.addr, img.data.len()));
         unlock(&mut s, &r)?;
         let first = (img.addr - BASE) / r.page;
         let last = (img.addr - BASE + 4 * w.len() as u32 - 1) / r.page;
@@ -395,7 +395,7 @@ pub fn flash<P: Pins>(pins: P, chip: Chip, images: &[Image], note: &mut dyn FnMu
         s.write32(r.cr, CR_LOCK)?;
         s.read_block(img.addr, &mut now)?;
         if now != w {
-            bail!("{:#010X} 写完读回来不一样", img.addr);
+            bail!("{:#010X} reads back different after the write", img.addr);
         }
         written.push(true);
     }
@@ -412,7 +412,7 @@ pub fn flash<P: Pins>(pins: P, chip: Chip, images: &[Image], note: &mut dyn FnMu
         s.connect()?;
         s.write32(UPLOADED.0, UPLOADED.1)?;
     }
-    note("MCU 复位了，跑起来了");
+    note("the MCU was reset and runs");
     Ok((Flashed { written }, s.into_pins()))
 }
 
@@ -421,7 +421,7 @@ fn unlock<P: Pins>(s: &mut Swd<P>, r: &Regs) -> Result<()> {
         s.write32(r.keyr, 0x4567_0123)?;
         s.write32(r.keyr, 0xCDEF_89AB)?;
         if s.read32(r.cr)? & CR_LOCK != 0 {
-            bail!("闪存解不开锁");
+            bail!("cannot unlock the flash");
         }
     }
     // 清掉以前留下的错。
@@ -433,13 +433,13 @@ fn wait<P: Pins>(s: &mut Swd<P>, r: &Regs) -> Result<()> {
     loop {
         let sr = s.read32(r.sr)?;
         if sr & r.errors != 0 {
-            bail!("闪存报错（SR {sr:08X}）");
+            bail!("flash error (SR {sr:08X})");
         }
         if sr & SR_BSY == 0 {
             return Ok(());
         }
         if t.elapsed() > Duration::from_secs(2) {
-            bail!("闪存一直忙");
+            bail!("the flash stays busy");
         }
     }
 }
@@ -448,7 +448,7 @@ fn wait<P: Pins>(s: &mut Swd<P>, r: &Regs) -> Result<()> {
 /// 不一样就连上 MCU 比、刷，刷完记下来。回 true 是真的连过 MCU。
 #[cfg(target_os = "linux")]
 pub fn sync(spec: &str, chip: Chip, firmware: &std::path::Path, record: &std::path::Path, note: &mut dyn FnMut(&str)) -> Result<bool> {
-    let fw = std::fs::read(firmware).with_context(|| format!("读不了 {}", firmware.display()))?;
+    let fw = std::fs::read(firmware).with_context(|| format!("cannot read {}", firmware.display()))?;
     let loader = if chip == Chip::U5 { std::fs::read(firmware.with_file_name("loader.bin")).ok() } else { None };
     let mut both = fw.clone();
     both.extend(loader.as_deref().unwrap_or_default());
@@ -462,8 +462,8 @@ pub fn sync(spec: &str, chip: Chip, firmware: &std::path::Path, record: &std::pa
     images.push(Image { addr: chip.program_addr(), data: &fw });
     let t = Instant::now();
     let (r, _) = flash(gpio::open(spec)?, chip, &images, note)?;
-    note(&format!("对完了（{} 块，写了 {} 块，{:.1} 秒）", r.written.len(), r.written.iter().filter(|w| **w).count(), t.elapsed().as_secs_f32()));
-    qcore::write_atomic(record, &both, None).context("记不下刷过的固件")?;
+    note(&format!("check done ({} blocks, {} written, {:.1} s)", r.written.len(), r.written.iter().filter(|w| **w).count(), t.elapsed().as_secs_f32()));
+    qcore::write_atomic(record, &both, None).context("cannot record the flashed firmware")?;
     Ok(true)
 }
 
@@ -548,7 +548,7 @@ pub mod gpio {
             r.config = config(flags, high);
             // SAFETY: GPIO_V2_GET_LINE_IOCTL，r 的布局和内核的 gpio_v2_line_request 一样（测试里对了大小）。
             if unsafe { libc::ioctl(chip.as_raw_fd(), GET_LINE, &mut r) } < 0 {
-                return Err(std::io::Error::last_os_error()).context(format!("要不到 GPIO {offset}"));
+                return Err(std::io::Error::last_os_error()).context(format!("cannot get GPIO {offset}"));
             }
             // SAFETY: 内核刚给的 fd，归我们。
             Ok(Line(unsafe { OwnedFd::from_raw_fd(r.fd) }))
@@ -603,7 +603,7 @@ pub mod gpio {
     /// 按标签找 GPIO 控制器（板子上 TLMM 叫 `500000.pinctrl`），也认 `/dev/gpiochipN`。
     fn open_chip(name: &str) -> Result<File> {
         if name.starts_with('/') {
-            return File::open(name).with_context(|| format!("打不开 {name}"));
+            return File::open(name).with_context(|| format!("cannot open {name}"));
         }
         for e in std::fs::read_dir("/dev")?.flatten() {
             if !e.file_name().to_string_lossy().starts_with("gpiochip") {
@@ -620,14 +620,14 @@ pub mod gpio {
                 return Ok(f);
             }
         }
-        bail!("没有标签是 {name} 的 GPIO 控制器")
+        bail!("no GPIO controller has the label {name}")
     }
 
     /// `swd` 的写法：`<控制器>:<SWCLK>,<SWDIO>,<复位>`，比如 `500000.pinctrl:26,25,38`。
     pub fn open(spec: &str) -> Result<GpioPins> {
-        let (chip, lines) = spec.rsplit_once(':').context("swd 要写成 控制器:时钟,数据,复位")?;
-        let n: Vec<u32> = lines.split(',').map(|v| v.trim().parse()).collect::<Result<_, _>>().context("swd 的线号不是数")?;
-        let [clk, dio, rst] = n[..] else { bail!("swd 要三根线") };
+        let (chip, lines) = spec.rsplit_once(':').context("write swd as controller:clock,data,reset")?;
+        let n: Vec<u32> = lines.split(',').map(|v| v.trim().parse()).collect::<Result<_, _>>().context("an swd line is not a number")?;
+        let [clk, dio, rst] = n[..] else { bail!("swd needs three lines") };
         let chip = open_chip(chip)?;
         Ok(GpioPins {
             clk: Line::request(&chip, clk, OUTPUT, false)?,
@@ -1082,7 +1082,7 @@ mod tests {
         assert!(format!("{e}").contains("0x468"), "{e}");
         let rdp = Target::with(Chip::G4, 0x1000_0469, 0xFBEF_F8BB);
         let e = flash(rdp, Chip::G4, &imgs, &mut |_: &str| {}).err().unwrap();
-        assert!(format!("{e}").contains("读保护"), "{e}");
+        assert!(format!("{e}").contains("read protection"), "{e}");
     }
 
     #[test]

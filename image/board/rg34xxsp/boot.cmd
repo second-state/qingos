@@ -12,6 +12,18 @@ test -n "${BOOT_ORDER}" || setenv BOOT_ORDER "a b"
 test -n "${BOOT_a_LEFT}" || setenv BOOT_a_LEFT 3
 test -n "${BOOT_b_LEFT}" || setenv BOOT_b_LEFT 3
 test -n "${FDT_FILE}" || setenv FDT_FILE @FDT_FILE@
+# 没定过用哪份设备树（上面那行 mk-sd.sh 只在指定了屏和内存时留着）：照内存猜，存进环境。
+# SPL 认出的内存类型在内存控制器的 MSTR 里（0x047fb000，第 3 位是 LPDDR3）。
+# 见过的两种机器：LPDDR4 配屏 v1，LPDDR3 配屏 v2（12-15）。猜错了改 uboot.env 的 FDT_FILE。
+if test -z "${FDT_FILE}"; then
+  setexpr.l qing_lp3 *0x047fb000 "&" 0x8
+  if test "${qing_lp3}" = 8; then
+    setenv FDT_FILE qing-rg34xx-sp-v2-lpddr3.dtb
+  else
+    setenv FDT_FILE qing-rg34xx-sp.dtb
+  fi
+  echo "qing: 内存 MSTR&8=${qing_lp3}，设备树 ${FDT_FILE}"
+fi
 
 setenv qing_slot
 for s in ${BOOT_ORDER}; do

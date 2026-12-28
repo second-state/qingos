@@ -53,8 +53,8 @@ rm -f "$STATE"; truncate -s 300M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$SR
 rm -f "$FIFO" "$MON"; mkfifo "$FIFO"
 ( env QING_DEV=1 QING_TOUCH=0 QING_SCREEN=720x480 QING_MONITOR=$MON QING_STATE=$STATE QING_CONSOLE_PORT=8082 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
-wait_for "它在等你说话" 150 || { echo "没开起来，看 $LOG"; exit 1; }
-CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+wait_for "type a sentence" 150 || { echo "没开起来，看 $LOG"; exit 1; }
+CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 # key 从文件经标准输入给 curl，不进命令行、不进日志。
 python3 -I - "$KEY_FILE" "$MODEL" "$BASE_URL" <<'PY' | api -X POST --data-binary @- "$CON/api/model" | grep -q '"ok":true' || { echo "设不了模型"; exit 1; }
 import json, sys
@@ -65,7 +65,7 @@ echo "== 模型 $MODEL"
 
 echo "== 项目页上新建"
 key down; key x 2; key x 3
-wait_for "\[project\] 从模板建了 app1" 20 || { echo "没建出 app1"; exit 1; }
+wait_for "\[project\] created app1 from the template" 20 || { echo "没建出 app1"; exit 1; }
 
 while IFS= read -r line <&4; do
   [ -n "$line" ] || continue
@@ -79,13 +79,13 @@ while IFS= read -r line <&4; do
       sleep 1; api -X POST -d '{"which":"B"}' "$CON/api/key" >/dev/null; asked=1
     fi
     # 宿主机编好一个包以后，第一次装屏上会问：按 A 直到装上。
-    if [ "$(builds)" != "$b0" ] && grep '^== ' "$WORK/builds.log" | tail -1 | grep -q 'exit 0' && ! since "$from" | grep -q "编好了"; then key x 2; fi
+    if [ "$(builds)" != "$b0" ] && grep '^== ' "$WORK/builds.log" | tail -1 | grep -q 'exit 0' && ! since "$from" | grep -q "built: "; then key x 2; fi
     since "$from" | grep -q "○○○○○○○○  息" && { done_=1; break; }
   done
   secs=$(($(date +%s) - t0)); note=; [ -n "$done_" ] || note="（没等到这一轮完）"
   tools=$(since "$from" | grep -c '^\[guard\]')
   made=$(($(builds) - b0))
-  ok=$(since "$from" | grep -c '编好了：')
+  ok=$(since "$from" | grep -c ' built: ')
   reply=$(since "$from" | grep '◆' | grep -v '允许吗' | tail -1 | sed 's/^ *◆ *//' | cut -c1-200)
   printf '%s\n  用时 %s 秒%s；工具 %s 次；编 %s 次，装上 %s 次\n  最后一句：%s\n' "$line" "$secs" "$note" "$tools" "$made" "$ok" "$reply" | tee -a "$R/turns.txt"
   sleep 5

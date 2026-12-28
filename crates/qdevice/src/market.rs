@@ -5,7 +5,7 @@ mod site;
 
 use qconsole::market::{Market, Step, Update};
 use qconsole::nearby;
-use qscreen::{MarketHandle, MarketPeer, MarketReq, MarketStep};
+use qscreen::{MarketHandle, MarketOwn, MarketPeer, MarketReq, MarketStep};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ pub fn add_peer(addr: &str) -> bool {
             if !g.contains(&a) {
                 g.push(a);
             }
-            eprintln!("[nearby] 手动加了一台：{a}");
+            eprintln!("[nearby] added by hand: {a}");
             true
         }
         _ => false,
@@ -72,10 +72,44 @@ async fn install(m: &Market, h: &MarketHandle, name: &str, via: &str, peer: Opti
     let step = move |s: Step| h2.update(|v| v.busy = Some((n.clone(), step_of(s), Instant::now())));
     let r = m.install_from(name, via, peer, &step).await;
     if let Err(e) = &r {
-        eprintln!("[market] 装 {name} 没成：{e:#}");
+        eprintln!("[market] cannot install {name}: {e:#}");
     }
     show(m, h);
     h.done(name, r.is_ok());
+}
+
+/// 从附近的掌机装它上面人自己做的游戏（ADR 0087）。屏上问过了。
+async fn install_own(m: &Market, h: &MarketHandle, name: &str, peer: MarketPeer) {
+    let Ok(at) = peer.addr.parse::<SocketAddr>() else {
+        eprintln!("[nearby] bad address of {}: {}", peer.name, peer.addr);
+        return h.done_own(name, false, peer);
+    };
+    h.update(|v| v.busy = Some((name.to_string(), MarketStep::Download, Instant::now())));
+    let h2 = h.clone();
+    let n = name.to_string();
+    let step = move |s: Step| h2.update(|v| v.busy = Some((n.clone(), step_of(s), Instant::now())));
+    let r = m.install_own(name, at, &peer.name, &step).await;
+    if let Err(e) = &r {
+        eprintln!("[nearby] cannot install {name} from {}: {e:#}", peer.name);
+    }
+    show(m, h);
+    h.done_own(name, r.is_ok(), peer);
+}
+
+/// 对方自己做的游戏，这台怎么看：名字照界面的语言挑，同名的装不了，从附近装过的记着（ADR 0087 第 3、5 条）。
+/// 这台自己推来的同名同版本的不列：那是这台给出去的又传回来了（第 7 条）。
+async fn own_of(m: &Market, h: &MarketHandle, at: SocketAddr) -> Vec<MarketOwn> {
+    let own = nearby::look_own(at).await;
+    if own.is_empty() {
+        return Vec::new();
+    }
+    let en = h.en();
+    let here = qcore::apps::installed(&m.dirs);
+    let mine = |o: &qcore::market::Own| here.iter().any(|i| i.name == o.name && i.version == o.version && std::path::Path::new(&i.dir).join(qcore::apps::PUSH_MARK).is_file());
+    own.into_iter()
+        .filter(|o| !mine(o))
+        .map(|o| MarketOwn { title: o.title_in(en), taken: m.own_taken(&o.name), have: here.iter().any(|i| i.name == o.name && qcore::apps::from_nearby(i).is_some()), name: o.name, version: o.version })
+        .collect()
 }
 
 async fn refresh(m: &Market, h: &MarketHandle) {
@@ -91,16 +125,19 @@ async fn refresh(m: &Market, h: &MarketHandle) {
         };
     });
     if let Err(e) = &r {
-        eprintln!("[market] 拉列表没成：{e:#}");
+        eprintln!("[market] cannot get the list: {e:#}");
     }
     show(m, h);
     covers(m, h).await;
-    // 不加权限的更新自动装，app 不在前台时换（ADR 0037 第 8 条）。
+    // 不加权限的更新自动装，app 不在前台时换（ADR 0037 第 8 条）。人在设置里关了就不装，在集市里点「更新」才装（ADR 0080 第 6 条）。
+    if !h.auto_market() {
+        return;
+    }
     if let Some(list) = m.disk.list() {
         for (name, u) in m.updates(&list) {
             if let Update::Auto(_) = u {
                 if h.foreground().as_deref() != Some(name.as_str()) {
-                    install(m, h, &name, "集市（自动更新）", None).await;
+                    install(m, h, &name, "the market (automatic update)", None).await;
                 }
             }
         }
@@ -119,10 +156,10 @@ const MDNS_KEY: &str = "qing-nearby";
 
 /// 开「附近」：开分享服务，回 mDNS，每隔一会儿找附近的掌机，问它们有什么能装的（ADR 0043）。
 fn near_on(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>, me: &str) -> Near {
-    let disk = m.disk.clone();
+    let (disk, dirs) = (m.disk.clone(), m.dirs.clone());
     let serve = tokio::spawn(async move {
-        if let Err(e) = nearby::serve(disk).await {
-            eprintln!("[nearby] 分享服务停了：{e:#}");
+        if let Err(e) = nearby::serve(disk, dirs).await {
+            eprintln!("[nearby] the share service stopped: {e:#}");
         }
     });
     #[cfg(target_os = "linux")]
@@ -150,8 +187,8 @@ fn near_on(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>,
                 // 正在装的时候不问：问的时候可能收下新列表。
                 let Ok(_one) = one.try_lock() else { continue };
                 match nearby::look(&m, at).await {
-                    Ok(offers) => peers.push(MarketPeer { name, addr: at.to_string(), apps: offers.into_iter().map(|o| o.name).collect() }),
-                    Err(e) => eprintln!("[nearby] 问 {at} 没成：{e:#}"),
+                    Ok(offers) => peers.push(MarketPeer { name, addr: at.to_string(), apps: offers.into_iter().map(|o| o.name).collect(), own: own_of(&m, &h, at).await }),
+                    Err(e) => eprintln!("[nearby] cannot ask {at}: {e:#}"),
                 }
             }
             show(&m, &h);
@@ -169,7 +206,7 @@ fn near_off(n: Near) {
     n.look.abort();
     #[cfg(target_os = "linux")]
     qnet::mdns::withdraw(MDNS_KEY);
-    eprintln!("[nearby] 关了：端口关了，mDNS 撤了");
+    eprintln!("[nearby] off: the port is closed, mDNS is withdrawn");
 }
 
 /// 起集市：回屏发请求用的那个函数。`me` 是设备名，附近的掌机看到的就是它。
@@ -230,11 +267,12 @@ pub fn start(m: Market, h: MarketHandle, me: &str, bt: Option<qcore::config::Blu
             let _one = one.lock().await;
             match req {
                 MarketReq::Refresh => refresh(&m, &h).await,
-                MarketReq::Install(name) => install(&m, &h, &name, "集市", None).await,
+                MarketReq::Install(name) => install(&m, &h, &name, "the market", None).await,
                 MarketReq::InstallFrom(name, p) => match p.addr.parse::<SocketAddr>() {
-                    Ok(at) => install(&m, &h, &name, &format!("附近 {}", p.name), Some(at)).await,
-                    Err(_) => eprintln!("[nearby] {} 的地址不对：{}", p.name, p.addr),
+                    Ok(at) => install(&m, &h, &name, &format!("the nearby device {}", p.name), Some(at)).await,
+                    Err(_) => eprintln!("[nearby] bad address of {}: {}", p.name, p.addr),
                 },
+                MarketReq::InstallOwn(name, p) => install_own(&m, &h, &name, p).await,
                 MarketReq::Nearby(_) | MarketReq::Site(_) | MarketReq::SiteAnswer(_) => {}
             }
         });

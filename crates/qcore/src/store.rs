@@ -116,7 +116,7 @@ impl ReadOnly {
 
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
-        let conn = Connection::open(path).with_context(|| format!("打不开 {path}"))?;
+        let conn = Connection::open(path).with_context(|| format!("cannot open {path}"))?;
         // 提交 = 删掉回滚日志。默认（FULL）删完不刷目录，断电后日志回来，最后一次提交被退掉。
         // EXTRA 删完再刷一次目录：屏上说记下了，断电也在（2026-10-21 板子上拔电抓到的）。
         conn.execute_batch("PRAGMA synchronous = EXTRA;")?;
@@ -244,6 +244,19 @@ impl Store {
         let like = format!("{}%", prefix.replace('%', "\\%").replace('_', "\\_"));
         let rows = st.query_map(params![like], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// 开关类的设置：存着 `on` 是开、`off` 是关，没存过（或读不出）是 `default`。
+    pub fn switch(&self, key: &str, default: bool) -> bool {
+        match self.setting(key).ok().flatten().as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => default,
+        }
+    }
+
+    pub fn set_switch(&self, key: &str, on: bool) -> Result<()> {
+        self.set_setting(key, if on { "on" } else { "off" })
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -514,6 +527,19 @@ fn pairs(s: &str) -> std::collections::HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switches_keep_on_off_and_fall_back_to_the_default() {
+        let s = Store::in_memory().unwrap();
+        assert!(s.switch("console.on", true));
+        assert!(!s.switch("console.on", false));
+        s.set_switch("console.on", false).unwrap();
+        assert!(!s.switch("console.on", true));
+        s.set_switch("console.on", true).unwrap();
+        assert!(s.switch("console.on", false));
+        s.set_setting("console.on", "maybe").unwrap();
+        assert!(s.switch("console.on", true), "认不出的值照默认");
+    }
 
     /// 真删（ADR 0075）：忘掉的留 30 天，带日期的过期 30 天。还在用的不动。
     #[test]

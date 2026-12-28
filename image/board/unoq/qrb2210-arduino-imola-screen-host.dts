@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 // 板子自己的屏 + USB-C 硬写成主机：接扩展坞用（扩展坞上插 M5 Atom 当摄像头和声卡，hardware.md「2026-10-23」）。
 // -screen.dtb 里 USB 靠 Type-C 芯片 ANX7625 定角色，可它在 7.2 上起不来（fail to parse DT : -19），口一直是设备。
 // 代价和 -host.dtb 一样：USB-C 不能当设备用，没有 USB 串口，日志走 scripts/board-log.sh。2026-10-26 写。

@@ -13,7 +13,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     linux::run();
     #[cfg(not(target_os = "linux"))]
-    eprintln!("bt-fake 只在 Linux 上跑");
+    eprintln!("bt-fake runs on Linux only");
 }
 
 #[cfg(target_os = "linux")]

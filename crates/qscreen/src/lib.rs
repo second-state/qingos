@@ -3,7 +3,7 @@
 //! 画的东西和灯环、语音是同一条状态流：灯环、状态字、卡、它说的话、问人的话。
 //! 三个入口：家（时间 + 常驻卡）、卡流（最近的卡 + 问话卡）、设置（系统、权限、记住的事）。
 //! 触摸直接读 evdev；点问话卡的键算"人在场"。画用 qui：纯 Rust，没有窗口系统。
-//! 字体从数据盘来（思源黑体 + JetBrains Mono）；没有字体就用系统的；都没有就只画框。
+//! 字体从数据盘来（思源黑体、Inter，主题要的别的几款，image/pick-fonts.py 挑）；没有字体就用系统的；都没有就只画框。
 
 mod backlight;
 mod canvas;
@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
-pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Peer as MarketPeer, SiteView};
+pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Own as MarketOwn, Peer as MarketPeer, SiteView};
 pub use view::chat::HistoryFn as ChatHistoryFn;
 pub use view::projects::{ProjectPage, ProjectReq, ProjectView, Row as ProjectRow};
 pub use view::{Page, Sys, Tab};
@@ -187,6 +187,8 @@ pub struct Options {
     pub character: String,
     /// 常开 app（`[screen.always] app`，ADR 0065）。空的是没有。
     pub always: String,
+    /// 开机、关机画面上的产品名和颜色（`[screen.boot]`，ADR 0088）。名字空着是系统自己的画面。
+    pub boot: qcore::config::BootCfg,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -294,11 +296,11 @@ const SHOTS_DIR: &str = "/var/qing/shots";
 fn save_shot(name: &str, app: &dyn FullApp) -> Result<String> {
     let (rgb, w, h) = app.shot(3);
     let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-    let pix = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w as u32, h as u32).context("截图的大小不对")?).context("截图的大小不对")?;
+    let pix = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w as u32, h as u32).context("bad screenshot size")?).context("bad screenshot size")?;
     std::fs::create_dir_all(SHOTS_DIR)?;
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let path = format!("{SHOTS_DIR}/{name}-{secs}.png");
-    pix.save_png(&path).with_context(|| format!("写不了 {path}"))?;
+    pix.save_png(&path).with_context(|| format!("cannot write {path}"))?;
     Ok(path)
 }
 
@@ -372,6 +374,8 @@ pub fn open_full(name: &str) -> bool {
 
 /// 隔多久看一次电池和盖子，要不要关机（ADR 0030 第 20 条）。
 const POWER_EVERY: Duration = Duration::from_secs(10);
+/// 屏黑着（息屏、合盖）时，画屏的线程多久看一次（毫秒）。按键最多晚这么久点亮。
+const DARK_LOOK: u64 = 150;
 
 /// 替合盖传感器报一下（控制台 /api/lid）：画屏的线程下一圈取走。QEMU 里没有合盖开关，验收用它。
 static LID: Mutex<Option<bool>> = Mutex::new(None);
@@ -382,23 +386,31 @@ pub fn lid(closed: bool) -> bool {
     true
 }
 
-/// 开发机推来的新 app 要问的那句（它的清单）：画屏的线程下一圈取走，按屏的语言挑名字。
-static INSTALL_OPEN: Mutex<Option<qcore::apps::Installed>> = Mutex::new(None);
+/// 开发者口令对了（控制台 /api/dev/unlock）：画屏的线程下一圈取走，到系统页问开不开（docs/adr/0084 第 3 条）。
+static DEV_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 在屏上问人开不开开发者模式。人按「开启」才开、重启；不等人按。
+pub fn ask_dev() {
+    DEV_ASK.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 电脑上装来的 app 要问的那句：画屏的线程下一圈取走，按屏的语言挑名字、写权限。
+static INSTALL_OPEN: Mutex<Option<qcore::apps::InstallAsk>> = Mutex::new(None);
 /// 人按了以后往这里回话。
 pub(crate) static INSTALL_REPLY: Mutex<Option<std::sync::mpsc::Sender<bool>>> = Mutex::new(None);
 
-/// 在屏上问人装不装一个新 app，等人按（ADR 0034）。回 None 是没人按、或者屏现在不能问。控制台在开发者模式下用。
-pub fn ask_install(app: &qcore::apps::Installed) -> Option<bool> {
+/// 在屏上问人装不装，等人按（ADR 0034、ADR 0080 第 9 条）。回 None 是没人按、或者屏现在不能问。控制台从电脑装 app 时用。
+pub fn ask_install(q: &qcore::apps::InstallAsk) -> Option<bool> {
     let (tx, rx) = std::sync::mpsc::channel();
     *INSTALL_REPLY.lock().unwrap() = Some(tx);
-    *INSTALL_OPEN.lock().unwrap() = Some(app.clone());
+    *INSTALL_OPEN.lock().unwrap() = Some(q.clone());
     rx.recv_timeout(view::INSTALL_ASK_FOR + Duration::from_secs(5)).ok()
 }
 
 /// 问和答都写进日志：验收脚本凭它按键、查结果（12-04 VibePlay 在 QEMU 里没人按，超时没装上）。
 fn install_reply(yes: bool) {
     if let Some(tx) = INSTALL_REPLY.lock().unwrap().take() {
-        eprintln!("[screen] 装不装：{}", if yes { "装" } else { "不装" });
+        eprintln!("[screen] install or not: {}", if yes { "install" } else { "do not install" });
         let _ = tx.send(yes);
     }
 }
@@ -406,15 +418,13 @@ fn install_reply(yes: bool) {
 /// 没人按：不回话，问的那头马上知道。
 fn install_reply_gone() {
     if INSTALL_REPLY.lock().unwrap().take().is_some() {
-        eprintln!("[screen] 装不装：没人按");
+        eprintln!("[screen] install or not: no answer");
     }
 }
 
 /// 开机做完之后才有的东西。
 #[derive(Clone)]
 pub struct Ready {
-    /// 底下那行：控制台地址、口令。
-    pub footer: String,
     /// 设置页「系统」那几行：名字、值。
     pub info: Vec<(String, String)>,
     /// 界面的语言：设置里存的（`qcore::config::SETTING_LANGUAGE`）叠过 qing.toml 以后的那个，`zh` 或 `en`。
@@ -437,6 +447,18 @@ pub struct Ready {
     pub dev: bool,
     /// 开、关开发者模式（写状态盘上的开关文件、记账）。重启后生效。
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
+    /// 关着时系统页上有没有开发者模式这一行（产品配置 `[dev] screen`，docs/adr/0084 第 2 条）。
+    pub dev_screen: bool,
+    /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
+    pub dim_after: Duration,
+    /// 多久没人碰就息屏（`[screen] off_secs`）。None 是不息屏（ADR 0091）。
+    pub off_after: Option<Duration>,
+    /// 让 Wi‑Fi 歇着、接着连（`[screen] lid_wifi_off`）。None 是合盖不断网（ADR 0091）。
+    pub net_rest: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    /// 出厂的亮度（`[screen] bright`）。设置里存了人调的就用人调的。
+    pub bright: u32,
+    /// 合上盖子就休眠（`[screen] lid_sleep`）。
+    pub lid_sleep: bool,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
@@ -457,7 +479,22 @@ pub struct Ready {
     pub projects: Option<(ProjectView, ProjectReqFn)>,
     /// 读一个会话的记录（ADR 0077 第 4 条）：会话页照它画。没有是 None，会话页只有这次开机以后从总线补的。
     pub history: Option<ChatHistoryFn>,
+    /// 局域网控制台（ADR 0080 第 1 条）：开机时开没开、地址、口令，和开关它的那头。镜像没有控制台是 None，系统页不画那行。
+    pub console: Option<(ConsoleView, ConsoleSetFn)>,
 }
+
+/// 系统页「控制台」那行（ADR 0080 第 1 条）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConsoleView {
+    /// 在监听。
+    pub on: bool,
+    /// 给人看的地址：`http://192.168.1.23/`。
+    pub url: String,
+    pub code: String,
+}
+
+/// 开、关控制台，存进设置。开了回给人看的地址（`http://…/`）。
+pub type ConsoleSetFn = Arc<dyn Fn(bool) -> anyhow::Result<String> + Send + Sync>;
 
 /// 屏上要运行时做的系统更新的事（ADR 0053 第 5 条）：人在系统页上点的。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -545,8 +582,23 @@ impl PlaceHandle {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WifiReq {
     Scan,
-    /// 连这个网络。口令只经过这里，存在设备上，不进日志。
+    /// 连这个网络。口令只经过这里，存在设备上，不进日志。没有密码的网络口令是空的。
     Join { ssid: String, psk: String },
+    /// 断开，再连现在这个，拿一个新的登录页（ADR 0079 第 20 条）。
+    Rejoin,
+}
+
+/// 连着的网要网页登录时，盖在家和 Wi‑Fi 页上的那个弹窗（ADR 0079 第 20 条）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginAsk {
+    /// 连着的网要登录：去不去登录。
+    Need,
+    /// 登录页关了，还没登录成：再试一次，还是换个 Wi‑Fi。
+    Failed,
+    /// 人点了再试一次：在断开、重连。
+    Retry,
+    /// 登录成了。几秒后自己收起。
+    Online,
 }
 
 /// 附近的一个网络。
@@ -554,8 +606,22 @@ pub enum WifiReq {
 pub struct WifiNet {
     pub ssid: String,
     pub signal_dbm: i32,
-    /// 是 WPA2‑PSK：我们只连得了这种。
-    pub wpa2: bool,
+    pub kind: WifiKind,
+}
+
+/// 一个网络要什么才连得上。头两种连得了。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiKind {
+    /// WPA2 的口令。
+    Password,
+    /// 没有密码。
+    Open,
+    /// 只认 WPA3。
+    Wpa3,
+    /// 企业认证，要账号。
+    Account,
+    /// 别的加密（WEP 这些）。
+    Other,
 }
 
 /// 设置「Wi‑Fi」那页看到的：连着哪个、附近有哪些、正在做什么。
@@ -572,6 +638,12 @@ pub struct WifiView {
     pub note_ok: bool,
     /// 连着的 Wi‑Fi 要先在网页上登录才通外网（qnet::portal）。家上挂横条。
     pub login: bool,
+    /// 查了几次，外网一直没有回答：不知道要不要登录。还在查。
+    pub unsure: bool,
+    /// 要网页登录的弹窗。人不在家和 Wi‑Fi 页、在做别的时不画，回来了再画。
+    pub ask: Option<LoginAsk>,
+    /// 人点了「以后再说」：断网、换网以前不再弹。
+    pub ask_later: bool,
 }
 
 /// 浏览器的框在画布里叫这个名字（ADR 0079 第 7 条）。app 的名字里没有点，撞不上。
@@ -586,9 +658,9 @@ pub enum WebReq {
     Back,
     /// 框有多大；一个 CSS 像素合几个屏上的像素。
     Size { w: u32, h: u32, scale: f32 },
-    Tap { x: f32, y: f32 },
-    /// 往下滚多少（负的是往上）。
-    Scroll { dy: f32 },
+    /// 手指落下、挪、抬起（`start`、`move`、`end`）；`cancel` 是系统的东西盖上来了，这一下不算。
+    /// 点、滚、拖滑块都由网页的引擎从这里认。
+    Touch { x: f32, y: f32, phase: &'static str },
     /// 人在键盘上填完了页上的一格。
     Text(String),
     /// 人没填，收起了键盘。
@@ -636,6 +708,8 @@ impl WebHandle {
     pub fn input(&self, kind: &str, value: &str) {
         let mut v = self.view.lock().unwrap();
         if v.web.on {
+            // 这里不在画的那一帧里，标题又是现在就定的：先设好语言。
+            view::en::set(&v.lang);
             v.entry = Some(view::Entry::web(kind, value));
             v.note.clear();
         }
@@ -671,6 +745,11 @@ impl MarketHandle {
         self.view.lock().unwrap().full.as_ref().map(|f| f.0.clone())
     }
 
+    /// 人没在设置里关 app 自动更新（ADR 0080 第 6 条）。
+    pub fn auto_market(&self) -> bool {
+        self.view.lock().unwrap().auto_market
+    }
+
     pub fn has_cover(&self, name: &str) -> bool {
         self.view.lock().unwrap().market.covers.contains_key(name)
     }
@@ -689,6 +768,16 @@ impl MarketHandle {
 
     /// 装完了。没成的话屏上说是哪一步（设计稿 Installing），细节在日志里。还在「在装」那页就回详情页。
     pub fn done(&self, name: &str, ok: bool) {
+        self.done_to(name, ok, MarketPage::Detail(name.to_string()));
+    }
+
+    /// 从附近装完了一个人自己做的游戏（ADR 0087）：装上了回「附近」，没成回问话那页，页上说是哪一步。
+    pub fn done_own(&self, name: &str, ok: bool, peer: MarketPeer) {
+        let to = if ok { MarketPage::Nearby { top: 0 } } else { MarketPage::Own { name: name.to_string(), peer } };
+        self.done_to(name, ok, to);
+    }
+
+    fn done_to(&self, name: &str, ok: bool, to: MarketPage) {
         let mut v = self.view.lock().unwrap();
         let en = !v.lang.starts_with("zh");
         let step = v.market.busy.take().map(|(_, s, _)| s);
@@ -706,8 +795,11 @@ impl MarketHandle {
             (false, None) => if en { "It did not install.".into() } else { "没装上。".into() },
         };
         if v.market_page == Some(MarketPage::Installing(name.to_string())) {
-            v.market_page = Some(MarketPage::Detail(name.to_string()));
-            v.focus = Some(0);
+            if !matches!(to, MarketPage::Detail(_)) {
+                v.market.from_peer = None;
+            }
+            v.focus = view::market::focus_for(&v, Some(&to));
+            v.market_page = Some(to);
         }
     }
 }
@@ -758,16 +850,30 @@ impl WifiHandle {
     pub fn online(&self, url: Option<(String, String)>) {
         let mut v = self.view.lock().unwrap();
         v.offline = false;
-        if let Some((url, code)) = url {
-            v.footer = format!("控制台 {url}  口令 {code}");
-            if let Some(i) = v.info.iter_mut().find(|(k, _)| k == "控制台") {
-                i.1 = format!("{url} · 口令 {code}");
-            }
+        if let (Some((url, code)), Some(c)) = (url, v.console.as_mut()) {
+            c.url = url;
+            c.code = code;
         }
     }
 
     pub fn offline(&self) {
         self.view.lock().unwrap().offline = true;
+    }
+
+    /// 人刚点了加入的 Wi‑Fi 要登录：替人打开登录页。人离开了 Wi‑Fi 页和家、在做别的，就不打断，横条还在。
+    /// 回开了没有。
+    pub fn open_login(&self) -> bool {
+        view::open_login(&mut self.view.lock().unwrap())
+    }
+
+    /// 连着的网要登录，登录页没有自己打开：弹窗问人。
+    pub fn ask_login(&self) {
+        view::ask_login(&mut self.view.lock().unwrap());
+    }
+
+    /// 能上网了。`signed_in` 是人刚在这里登录成的；不是的话，只有弹窗还在时才说。
+    pub fn login_over(&self, signed_in: bool) {
+        view::login_over(&mut self.view.lock().unwrap(), signed_in);
     }
 
     /// 屏现在是英文界面：运行时写回的话跟着用英文。
@@ -779,13 +885,13 @@ impl WifiHandle {
 impl Default for Ready {
     fn default() -> Self {
         Ready {
-            footer: String::new(),
             info: Vec::new(),
             lang: "zh".into(),
             set_lang: |_| {},
             store: None,
             projects: None,
             history: None,
+            console: None,
             running: Arc::new(Vec::new),
             full_apps: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
@@ -793,6 +899,12 @@ impl Default for Ready {
             reset: Arc::new(|| anyhow::bail!("这台设备不能恢复出厂")),
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
+            dev_screen: true,
+            dim_after: view::DAY_DIM_AFTER,
+            off_after: None,
+            net_rest: None,
+            bright: 100,
+            lid_sleep: false,
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
@@ -845,7 +957,8 @@ pub(crate) struct View {
     pub blink_until: Option<Instant>,
     /// 刚做完的事（本地、不说话）或「静音中」：家上留几秒。
     pub flash: Option<(String, Instant)>,
-    pub footer: String,
+    /// 「能上网了」的弹窗到什么时候收起。
+    pub online_until: Option<Instant>,
     /// 有触摸设备。
     pub touch: bool,
     /// 面板是电子纸：断电以后最后一屏留在屏上，关机画面要按这个画。
@@ -891,6 +1004,12 @@ pub(crate) struct View {
     pub quiet_now: bool,
     /// 白天没人碰屏，调暗一些（`view::dim`）。
     pub day_dim: bool,
+    /// 息屏了：很久没人碰，背光关着，整屏 app 停着（`view::dim`，ADR 0091）。按键、碰屏点亮。
+    pub screen_off: bool,
+    /// 点亮屏的那几个键还没松开：松开以前不给 app。
+    pub wake_held: u32,
+    /// 已经让 Wi‑Fi 歇着了。
+    pub net_resting: bool,
     /// 版面里的帧放到哪一刻（毫秒，Unix 时间）。None 是不放：写了帧的图画 `image` 那张（测试、截图默认这样）。
     /// 画画的线程每一帧填，不进 `same`：换没换帧看 `view::frame_key`。
     pub anim_ms: Option<u64>,
@@ -898,6 +1017,8 @@ pub(crate) struct View {
     pub character: Option<String>,
     /// 常开 app（ADR 0065）：它起来了就开它的整屏页，不叠菜单层，人关不掉。
     pub always: Option<String>,
+    /// 产品的开机、关机画面（ADR 0088）。没有就是系统自己的。
+    pub boot: Option<view::BootLook>,
     /// 那个 app 起来了、能交画布：问话屏才留角色框，不然照原来画。画画的线程每一帧填。
     pub character_live: bool,
     /// 屏暗着时手指落下：这一下只点亮，不点按钮、不翻页、不进设置。下一次落下时重新看。
@@ -955,6 +1076,10 @@ pub(crate) struct View {
     pub lid_closed: bool,
     /// 盖子什么时候合上的。合久了要关机（ADR 0030 第 20 条）。
     pub lid_at: Option<Instant>,
+    /// 合上盖子就休眠（`[screen] lid_sleep`）。
+    pub lid_sleep: bool,
+    /// 上一次试着休眠是什么时候：醒了以后隔一会儿才再睡，等开盖的事件到。
+    pub slept_at: Option<Instant>,
     /// 菜单层换到了存档、读档那一页。
     pub slots: Option<view::SaveMode>,
     /// 菜单层上的一句话：存好了、读不了。
@@ -986,6 +1111,21 @@ pub(crate) struct View {
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
     /// 点了开发者模式的开关，等人再确定一次。
     pub dev_ask: bool,
+    /// 关着时系统页上有没有开发者模式这一行（docs/adr/0084 第 2 条）。
+    pub dev_screen: bool,
+    /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
+    pub dim_after: Duration,
+    /// 多久没人碰就息屏（`[screen] off_secs`）。None 是不息屏（ADR 0091）。
+    pub off_after: Option<Duration>,
+    /// 让 Wi‑Fi 歇着、接着连（`[screen] lid_wifi_off`）。None 是合盖不断网（ADR 0091）。
+    pub net_rest: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    /// 局域网控制台那行（ADR 0080 第 1 条）。没有控制台是 None。
+    pub console: Option<ConsoleView>,
+    pub console_set: ConsoleSetFn,
+    /// 系统升级自己查、自己下（ADR 0080 第 6 条）。存在设置里，运行时每次查以前读。
+    pub auto_update: bool,
+    /// 集市里不加权限的更新自己装（ADR 0080 第 6 条）。
+    pub auto_market: bool,
     pub model: Option<Arc<qcore::ModelService>>,
     pub agents: Vec<qcore::config::AgentCfg>,
     /// 大脑最近几轮，新的在前。
@@ -1100,7 +1240,7 @@ impl Default for View {
             info_until: None,
             blink_until: None,
             flash: None,
-            footer: String::new(),
+            online_until: None,
             touch: false,
             tab: Tab::Home,
             page: Page::Index,
@@ -1125,9 +1265,13 @@ impl Default for View {
             appearance: view::Appearance::Light,
             quiet_now: false,
             day_dim: false,
+            screen_off: false,
+            wake_held: 0,
+            net_resting: false,
             anim_ms: None,
             character: None,
             always: None,
+            boot: None,
             character_live: false,
             waking: false,
             epaper: false,
@@ -1160,6 +1304,8 @@ impl Default for View {
             charging: false,
             lid_closed: false,
             lid_at: None,
+            lid_sleep: false,
+            slept_at: None,
             slots: None,
             menu_note: String::new(),
             lang: "zh".into(),
@@ -1177,6 +1323,14 @@ impl Default for View {
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_ask: false,
+            dev_screen: true,
+            dim_after: view::DAY_DIM_AFTER,
+            off_after: None,
+            net_rest: None,
+            console: None,
+            console_set: Arc::new(|_| anyhow::bail!("这台设备没有控制台")),
+            auto_update: true,
+            auto_market: true,
             model: None,
             agents: Vec::new(),
             rounds: VecDeque::new(),
@@ -1275,7 +1429,8 @@ impl Face {
         if let Some(a) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(SETTING_APPEARANCE).ok().flatten()).and_then(|s| view::Appearance::parse(&s)) {
             v.appearance = a;
         }
-        // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。
+        // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。没存过亮度用机型出厂的。
+        v.bright = r.bright.clamp(view::BRIGHT_STEP, 100);
         if let Some(st) = self.store.lock().unwrap().as_ref() {
             let get = |k: &str| st.setting(k).ok().flatten().and_then(|s| s.parse::<u32>().ok());
             if let Some(n) = get("audio.volume") {
@@ -1285,9 +1440,8 @@ impl Face {
                 v.bright = n.clamp(view::BRIGHT_STEP, 100);
             }
             v.last_full = st.setting(view::SETTING_LAST_FULL).ok().flatten().filter(|s| !s.is_empty());
-            v.market.bt_on = st.setting(qcore::config::SETTING_BLUETOOTH).ok().flatten().as_deref() == Some("on");
+            v.market.bt_on = st.switch(qcore::config::SETTING_BLUETOOTH, false);
         }
-        v.footer = r.footer;
         v.info = r.info;
         v.lang = r.lang;
         v.on_lang = r.set_lang;
@@ -1298,6 +1452,20 @@ impl Face {
         v.reset = r.reset;
         v.dev = r.dev;
         v.dev_set = r.dev_set;
+        v.dev_screen = r.dev_screen;
+        v.dim_after = r.dim_after;
+        // 电子纸不亮也看得见，不息屏。
+        v.off_after = r.off_after.filter(|_| !v.epaper);
+        v.net_rest = r.net_rest;
+        v.lid_sleep = r.lid_sleep;
+        if let Some((c, set)) = r.console {
+            v.console = Some(c);
+            v.console_set = set;
+        }
+        if let Some(st) = self.store.lock().unwrap().as_ref() {
+            v.auto_update = st.switch(qcore::config::SETTING_UPDATE_AUTO, true);
+            v.auto_market = st.switch(qcore::config::SETTING_MARKET_AUTO, true);
+        }
         v.model = r.model;
         v.agents = r.agents;
         v.wifi_req = r.wifi;
@@ -1386,31 +1554,31 @@ impl Face {
         let theme_pairs: Vec<(String, String)> = if opts.epaper { epaper::theme().into_iter().chain(opts.theme.iter().cloned()).collect() } else { opts.theme.clone() };
         let themes = view::Themes::from_pairs(&theme_pairs, opts.form.min_text() / opts.form.text_scale());
         for why in &themes.notes {
-            eprintln!("[screen] 主题：{why}");
+            eprintln!("[screen] theme: {why}");
         }
         qui::theme::set(themes.light);
         qui::theme::set_dark_theme(themes.dark);
-        let screen = Screen::open(&opts.device).with_context(|| format!("屏 {}", opts.device))?;
+        let screen = Screen::open(&opts.device).with_context(|| format!("screen {}", opts.device))?;
         // 面板是竖的、要横着用：画面按转过的宽高排，画到面板上时转，触摸坐标转回来。
         // 转 90 / 270 是说「面板是竖的，要横着用」：面板本来就是横的（QEMU 的 1280×800）就不转。
         // 板子的 qing.toml 写着 90，同一份 initramfs 在 QEMU 里验收时不该跟着转（2026-10-20 验收挂过）。
         // 电子纸反过来：面板横着扫（1024×758），要竖着用，所以照转。
         let rotate = if matches!(opts.rotate, 90 | 270) && screen.width > screen.height && !opts.epaper {
-            eprintln!("[screen] 面板已经是横的（{}×{}），不转 {}°", screen.width, screen.height, opts.rotate);
+            eprintln!("[screen] the panel is already landscape ({}×{}), not rotated by {}°", screen.width, screen.height, opts.rotate);
             0
         } else {
             opts.rotate
         };
         let rot = Rotation::new(rotate, screen.width, screen.height);
         let size = (rot.w as u32, rot.h as u32);
-        let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}，转 {}°", screen.mode_name(), rot.degrees) };
+        let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}, rotated {}°", screen.mode_name(), rot.degrees) };
         // 像素画法（ADR 0030 第 19 条）：在缩小 px 倍的画布上画，画完一个点放大成 px×px 个点。点中区跟着小画布，手指的坐标除以 px。
         let px = if qui::theme::current().pixel { opts.form.pixel_size() } else { 1 };
         let mut q = qui::Qui::new(size.0 / px, size.1 / px, &opts.fonts);
         if !q.text.has_fonts() {
             // 一个字体都没有，排版库会直接 panic，整个运行时跟着退出（2026-10-20 上板，没有数据盘时一直重启）。
             // 不开屏，别的照常跑。
-            anyhow::bail!("没找到字体（{}），不开屏", opts.fonts.join(" / "));
+            anyhow::bail!("no font found ({}), the screen stays off", opts.fonts.join(" / "));
         }
         let view = Arc::new(Mutex::new(View::default()));
         {
@@ -1436,6 +1604,7 @@ impl Face {
             v.lang = opts.lang.clone();
             v.character = Some(opts.character.clone()).filter(|c| !c.is_empty());
             v.always = Some(opts.always.clone()).filter(|c| !c.is_empty());
+            v.boot = view::BootLook::from_cfg(&opts.boot);
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
@@ -1455,16 +1624,16 @@ impl Face {
             None => input::start(screen.width as i32, screen.height as i32, rot, gtx.clone()),
         };
         for d in input::start_power(gtx.clone()) {
-            eprintln!("[screen] 电源键 {d}");
+            eprintln!("[screen] power key {d}");
         }
         for name in input::set_keys(&opts.keys) {
-            eprintln!("[screen] 机型配置的键名 {name} 不认得，不用");
+            eprintln!("[screen] the machine configuration has the unknown key name {name}, ignored");
         }
         if !input::set_talk(&opts.talk) {
-            eprintln!("[screen] 说话键 {} 不认得，不用", opts.talk);
+            eprintln!("[screen] unknown talk key {}, ignored", opts.talk);
         }
         for d in input::start_buttons(gtx) {
-            eprintln!("[screen] 按键状态 {d}");
+            eprintln!("[screen] key state {d}");
         }
         view.lock().unwrap().touch = !touch_devices.is_empty();
         view.lock().unwrap().epaper = opts.epaper;
@@ -1481,9 +1650,11 @@ impl Face {
                     // 排错：QING_SCREEN_DEBUG=1（开发机）或内核命令行 qing.screen_debug（QEMU：QING_SCREEN_DEBUG=1 image/run.sh）。
                     let debug = std::env::var("QING_SCREEN_DEBUG").is_ok()
                         || std::fs::read_to_string("/proc/cmdline").map(|c| c.contains("qing.screen_debug")).unwrap_or(false);
+                    // 手指按在网页上：网页的框在哪里、手指在框里的哪里。
+                    let mut web: Option<([f32; 2], [f32; 2])> = None;
                     for g in grx {
                         if debug {
-                            eprintln!("[screen] 手势 {g:?}");
+                            eprintln!("[screen] gesture {g:?}");
                         }
                         let mut v = view.lock().unwrap();
                         // 合盖：合上停、打开接着。盖着的时候别的手势都不算。
@@ -1495,11 +1666,18 @@ impl Face {
                             continue;
                         }
                         v.touched = Instant::now();
+                        // 息着屏：电源键、菜单键、音量键这些的第一下只点亮，不做别的。
+                        // 碰屏的走下面那条；松开说话键照常报。
+                        if v.screen_off && !matches!(g, Gesture::Down(..) | Gesture::Talk(false)) {
+                            view::screen_on(&mut v);
+                            continue;
+                        }
                         // 屏暗着：这一下只点亮。手指落下时定，后面的拖、点、长按、划都不算，直到这一下的手势报完。
                         if let Gesture::Down(..) = g {
                             // 睡着时碰屏：这一下只醒，不点底下的东西。哪种屏都一样。
-                            v.waking = (wake_only && (v.night || v.day_dim)) || v.asleep;
+                            v.waking = (wake_only && (v.night || v.day_dim)) || v.asleep || v.screen_off;
                             v.asleep = false;
+                            view::screen_on(&mut v);
                         }
                         // 音量键、菜单键的组合归系统，哪一页都一样，不停游戏（ADR 0030 第 21 条）。
                         match g {
@@ -1513,10 +1691,10 @@ impl Face {
                                 v.bright = if bit & 1 != 0 { (v.bright + view::BRIGHT_STEP).min(100) } else { v.bright.saturating_sub(view::BRIGHT_STEP).max(view::BRIGHT_STEP) };
                                 if let Some(st) = store.lock().unwrap().as_ref() {
                                     if let Err(e) = st.set_setting(SETTING_BRIGHT, &v.bright.to_string()) {
-                                        eprintln!("[screen] 存不了亮度：{e:#}");
+                                        eprintln!("[screen] cannot save the brightness: {e:#}");
                                     }
                                 }
-                                eprintln!("[screen] 亮度 → {}%", v.bright);
+                                eprintln!("[screen] brightness → {}%", v.bright);
                                 v.toast = Some((view::Toast::Bright, Instant::now() + TOAST));
                                 continue;
                             }
@@ -1525,10 +1703,10 @@ impl Face {
                                 if let Some((name, app)) = v.full.clone() {
                                     match save_shot(&name, app.as_ref()) {
                                         Ok(path) => {
-                                            eprintln!("[screen] 截图 {path}");
+                                            eprintln!("[screen] screenshot {path}");
                                             v.toast = Some((view::Toast::Shot, Instant::now() + Duration::from_millis(300)));
                                         }
-                                        Err(e) => eprintln!("[screen] 截不了图：{e:#}"),
+                                        Err(e) => eprintln!("[screen] cannot take a screenshot: {e:#}"),
                                     }
                                 }
                                 continue;
@@ -1602,18 +1780,38 @@ impl Face {
                                 v.pressed = id.map(|id| (id, Instant::now() + Duration::from_secs(10)));
                                 v.drag_px = 0;
                                 view::hold_start(&mut v, x, y);
+                                let page = {
+                                    let h = hits.lock().unwrap();
+                                    id.filter(|id| h.actions.iter().any(|(i, a)| i == id && matches!(a, view::Act::WebTap)))
+                                        .and_then(|id| h.hits.iter().find(|h| h.id == id).map(|h| [h.area.x, h.area.y]))
+                                };
+                                web = page.filter(|_| view::web_front(&v)).map(|a| (a, [x as f32 / px as f32 - a[0], y as f32 / px as f32 - a[1]]));
+                                input::MOVES.store(web.is_some(), std::sync::atomic::Ordering::Relaxed);
+                                if let Some((_, [x, y])) = web {
+                                    (v.web_req)(WebReq::Touch { x, y, phase: "start" });
+                                }
+                            }
+                            Gesture::Move(x, y) => {
+                                if let Some((a, at)) = &mut web {
+                                    *at = [x as f32 / px as f32 - a[0], y as f32 / px as f32 - a[1]];
+                                    (v.web_req)(WebReq::Touch { x: at[0], y: at[1], phase: "move" });
+                                }
                             }
                             Gesture::Up => {
                                 v.hold = None;
+                                input::MOVES.store(false, std::sync::atomic::Ordering::Relaxed);
+                                if let Some((_, [x, y])) = web.take() {
+                                    let phase = if view::web_front(&v) { "end" } else { "cancel" };
+                                    (v.web_req)(WebReq::Touch { x, y, phase });
+                                }
                                 if let Some((id, _)) = v.pressed {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(80)));
                                 }
                             }
-                            // 浏览器的页在前面：手指挪多少，页滚多少。别的手势不管。
-                            Gesture::Drag(dy) if view::web_front(&v) => {
+                            // 浏览器的页在前面：手指怎么动已经交给它了，认出来的手势不管。
+                            Gesture::Drag(_) if view::web_front(&v) => {
                                 v.pressed = None;
                                 v.hold = None;
-                                (v.web_req)(WebReq::Scroll { dy: dy as f32 / px as f32 });
                             }
                             Gesture::LongPress(..) | Gesture::SwipeVertical(_) | Gesture::SwipeHorizontal(_) if view::web_front(&v) => {}
                             Gesture::Drag(dy) => {
@@ -1653,14 +1851,9 @@ impl Face {
                                 let act = {
                                     let h = hits.lock().unwrap();
                                     let hit = h.hits.iter().rev().find(|h| h.area.contains((x / px as i32) as f32, (y / px as i32) as f32));
-                                    hit.and_then(|hit| h.actions.iter().find(|(i, _)| *i == hit.id).map(|(_, a)| (hit.id, a.clone(), hit.area)))
+                                    hit.and_then(|hit| h.actions.iter().find(|(i, _)| *i == hit.id).map(|(_, a)| (hit.id, a.clone())))
                                 };
-                                if let Some((id, act, area)) = act {
-                                    if matches!(act, view::Act::WebTap) {
-                                        // 点在网页上：交给浏览器，位置换成框里的。
-                                        (v.web_req)(WebReq::Tap { x: x as f32 / px as f32 - area.x, y: y as f32 / px as f32 - area.y });
-                                        continue;
-                                    }
+                                if let Some((id, act)) = act {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(160)));
                                     if let view::Act::Key(b) = act {
                                         touch.press(b);
@@ -1736,7 +1929,7 @@ impl Face {
                     // 有背光就调背光（真的暗，也省电）；没有就画的时候每个点乘亮度。
                     let mut backlight = backlight::Backlight::find();
                     if let Some(b) = &backlight {
-                        eprintln!("[screen] 背光 {}", b.name());
+                        eprintln!("[screen] backlight {}", b.name());
                     }
                     let mut last_ring: Option<(i32, i32, u32)> = None;
                     // 版面里的帧上一次画到第几帧（view::frame_key）：变了才重画。
@@ -1786,6 +1979,12 @@ impl Face {
                             if v.flash.as_ref().map(|(_, t)| *t < Instant::now()).unwrap_or(false) {
                                 v.flash = None;
                             }
+                            if v.online_until.is_some_and(|t| t < Instant::now()) {
+                                v.online_until = None;
+                                if v.wifi.ask == Some(LoginAsk::Online) {
+                                    v.wifi.ask = None;
+                                }
+                            }
                             if v.pressed.map(|(_, t)| t < Instant::now()).unwrap_or(false) {
                                 v.pressed = None;
                             }
@@ -1818,6 +2017,10 @@ impl Face {
                             if let Some(closed) = LID.lock().unwrap().take() {
                                 view::set_lid(&mut v, closed);
                             }
+                            view::net_rest_tick(&mut v, Instant::now());
+                            if view::lid_sleep_due(&v, Instant::now()) {
+                                view::lid_sleep(&mut v);
+                            }
                             // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。
                             view::market::sync_nearby(&mut v);
                             // 「网站」那一栏开着才开蓝牙、广播（ADR 0081）。
@@ -1827,9 +2030,12 @@ impl Face {
                                 power_at = Some(Instant::now());
                                 view::power_watch(&mut v, &bus3, power(), Instant::now());
                             }
-                            if let Some(app) = INSTALL_OPEN.lock().unwrap().take() {
-                                let title = app.title_in(&v.lang);
-                                view::install_ask_open(&mut v, title);
+                            if DEV_ASK.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                                view::dev_ask_open(&mut v);
+                            }
+                            if let Some(q) = INSTALL_OPEN.lock().unwrap().take() {
+                                let title = q.app.title_in(&v.lang);
+                                view::install_ask_open(&mut v, title, view::install_note(&q), q.replaces.is_some());
                             }
                             // 菜单层上没有触摸也能选：没出选中框时 A 接着玩；B 在存档那页回菜单，在菜单上退出。
                             // 十字键出选中框以后，A 按选中的（ADR 0031）。
@@ -1838,6 +2044,8 @@ impl Face {
                             // 叫人的那层刚叠上来：玩的时候正按着的键不算，免得一下就按到「去看看」（ADR 0042）。
                             let fresh_call = v.calling.as_ref().is_some_and(|c| c.3.elapsed() < view::CALL_GRACE);
                             let down = if v.lid_closed || fresh_call { 0 } else { down };
+                            // 息着屏时按的第一下只点亮（ADR 0091）。
+                            let down = view::wake_keys(&mut v, down, input::buttons());
                             // 玩游戏按的键也算有人在用：屏不暗。
                             let held = if v.lid_closed { 0 } else { input::buttons() };
                             view::keys_used(&mut v, down, held);
@@ -1939,9 +2147,10 @@ impl Face {
                         // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
                             let v = view.lock().unwrap();
-                            v.full.as_ref().filter(|_| !v.full_menu && v.calling.is_none() && !view::projects::layer_on(&v) && !v.lid_closed && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
+                            let app = v.full.as_ref().filter(|_| !v.full_menu && v.calling.is_none() && !view::projects::layer_on(&v) && !v.lid_closed && !v.screen_off && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone());
+                            app.map(|a| (a, input::buttons() & !v.wake_held))
                         };
-                        if let Some(app) = live {
+                        if let Some((app, held)) = live {
                             let fresh = !full_on.as_ref().is_some_and(|a| Arc::ptr_eq(a, &app));
                             if fresh {
                                 if let Some(old) = full_on.take() {
@@ -1950,11 +2159,25 @@ impl Face {
                                 app.pause(false);
                                 full_on = Some(app.clone());
                             }
-                            app.set_buttons(input::buttons());
+                            app.set_buttons(held);
                             let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
                             let toast_moved = toast != full_toast;
                             if app.draw(&mut full_buf, size.0 as usize, size.1 as usize, fresh || want || toast_moved) {
                                 full_toast = toast;
+                                // 平常的一帧直接拷到屏上（12-15 RG34XXSP：一秒 60 帧，下面那条路每帧转两遍格式，这条线程占半个核）。
+                                // 有背光时亮度不在这里乘；没有提示条、不截图、屏不转、不是电子纸才走这条。
+                                if toast.is_none() && !want && backlight.is_some() && paper.is_none() && rot.degrees == 0 && blit_xrgb(&mut screen, &full_buf) {
+                                    if let Some(b) = backlight.as_mut() {
+                                        b.set(level);
+                                    }
+                                    if let Err(e) = screen.flip() {
+                                        eprintln!("[screen] flip：{e:#}");
+                                    }
+                                    last = None;
+                                    clean = None;
+                                    std::thread::sleep(Duration::from_millis(5));
+                                    continue;
+                                }
                                 for (d, s) in big.as_chunks_mut::<4>().0.iter_mut().zip(&full_buf) {
                                     d.copy_from_slice(&[(s >> 16) as u8, (s >> 8) as u8, *s as u8, 255]);
                                 }
@@ -2088,7 +2311,7 @@ impl Face {
                             // 一帧画了多久：超过 100 毫秒才记（板子上看玻璃、虚化贵不贵）。
                             let ms = t0.elapsed().as_millis();
                             if ms > 100 {
-                                eprintln!("[screen] 一帧 {ms} ms（{}）", view::frame_name(&v));
+                                eprintln!("[screen] one frame took {ms} ms ({})", view::frame_name(&v));
                             }
                             {
                                 let mut h = hits.lock().unwrap();
@@ -2151,10 +2374,12 @@ impl Face {
                             last_frames = frames;
                         }
                         // 有画布的框：勤着看 app 交没交新的一块（一秒约三十次）。
-                        std::thread::sleep(Duration::from_millis(if !boxes.is_empty() { 30 } else if animating { 100 } else { 60 }));
+                        // 屏黑着没有东西要画，只等按键和开盖：少醒几次（ADR 0091）。
+                        let dark = v.lid_closed || v.screen_off;
+                        std::thread::sleep(Duration::from_millis(if dark { DARK_LOOK } else if !boxes.is_empty() { 30 } else if animating { 100 } else { 60 }));
                     }
                 })
-                .context("起不来画画的线程")?;
+                .context("cannot start the drawing thread")?;
         }
 
         // 跟着总线改内容。
@@ -2451,8 +2676,27 @@ fn present(screen: &mut Screen, paper: &mut Option<epaper::Paper>, rgba: &[u8], 
         None => {
             blit(screen, rgba, level, rot);
             if let Err(e) = screen.flip() {
-                eprintln!("[screen] flip：{e:#}");
+                eprintln!("[screen] flip: {e:#}");
             }
+        }
+    }
+}
+
+/// 整屏 app 的一帧（每个点 0x00RRGGBB）直接拷进后缓冲：小端上它就是 XRGB8888 的字节。大小对不上回 false，不拷。
+fn blit_xrgb(screen: &mut Screen, src: &[u32]) -> bool {
+    let f = screen.back();
+    let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);
+    if src.len() != w * h || f.bytes.len() < (h.saturating_sub(1)) * pitch + w * 4 {
+        return false;
+    }
+    xrgb_rows(src, f.bytes, w, pitch);
+    true
+}
+
+fn xrgb_rows(src: &[u32], dst: &mut [u8], w: usize, pitch: usize) {
+    for (row, out) in src.chunks_exact(w).zip(dst.chunks_mut(pitch)) {
+        for (s, d) in row.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
+            *d = s.to_le_bytes();
         }
     }
 }
@@ -2595,12 +2839,15 @@ fn same(a: &View, b: &View) -> bool {
         && a.appearance == b.appearance
         && a.quiet_now == b.quiet_now
         && a.day_dim == b.day_dim
+        && a.screen_off == b.screen_off
         && a.asking == b.asking
         && a.opened == b.opened
         && a.pages == b.pages
         && a.fore == b.fore
         && a.ask_card == b.ask_card
-        && a.footer == b.footer
+        && a.console == b.console
+        && a.auto_update == b.auto_update
+        && a.auto_market == b.auto_market
         && a.tab == b.tab
         && a.page == b.page
         && a.muted == b.muted
@@ -2676,6 +2923,18 @@ pub(crate) fn button_of(key: &str) -> Option<Button> {
 
 #[cfg(test)]
 mod queue_tests {
+
+    /// 直接拷的那条路写出来的字节，和原来转两遍的那条路（亮度 1）一样：B、G、R、0。行尾的填充（pitch 比宽多的）不动。
+    #[test]
+    fn xrgb_rows_match_the_slow_path() {
+        let src = [0x0011_2233u32, 0x00aa_bbcc, 0x00ff_0000, 0x0000_00ff];
+        let mut dst = [0xeeu8; 2 * 12];
+        super::xrgb_rows(&src, &mut dst, 2, 12);
+        assert_eq!(dst[..8], [0x33, 0x22, 0x11, 0, 0xcc, 0xbb, 0xaa, 0]);
+        assert_eq!(dst[8..12], [0xee; 4]);
+        assert_eq!(dst[12..20], [0, 0, 0xff, 0, 0xff, 0, 0, 0]);
+    }
+
     use super::*;
 
     fn shown(c: Card) -> Shown {

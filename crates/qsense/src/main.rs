@@ -43,7 +43,7 @@ fn main() {
         let secs: u64 = value(&args, "--secs").and_then(|v| v.parse().ok()).unwrap_or(5);
         check(dev, pattern, Duration::from_secs(secs));
     } else {
-        eprintln!("用法：qsense --fake | --camera <视频设备> | --check <视频设备> [--pattern N] [--secs S]");
+        eprintln!("usage: qsense --fake | --camera <video device> | --check <video device> [--pattern N] [--secs S]");
         std::process::exit(2);
     }
 }
@@ -73,12 +73,12 @@ fn check(dev: String, pattern: i32, secs: Duration) {
                 last = Some(Instant::now());
                 let s = f.stats;
                 println!(
-                    "帧率 {:>2}  均值 {:.3}  过曝 {:>4.1}%  最大 {:>4}  对齐 {}  曝光 {} 行  增益 {}  灰度图 {}×{}",
+                    "fps {:>2}  mean {:.3}  clipped {:>4.1}%  max {:>4}  aligned {}  exposure {} lines  gain {}  gray {}×{}",
                     f.fps,
                     s.mean,
                     s.clipped * 100.0,
                     s.max,
-                    if s.msb { "高 12 位" } else { "低 12 位" },
+                    if s.msb { "high 12 bits" } else { "low 12 bits" },
                     e.lines,
                     e.gain,
                     f.gray.width,

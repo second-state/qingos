@@ -49,5 +49,7 @@ MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm64 image/docker/
 MACHINE=../drrobotics/machine PRODUCT=../drrobotics/product image/docker/build.sh            # DrRobotics（QEMU 的开发机型）
 ```
 
+产品发布时用固定的 QingOS 版本，写在产品仓库的 `product/qingos.toml`（ADR 0089）。版本的清单在 docs/RELEASES.md。
+
 产品仓库里有包好这一行的脚本：vibeduck、vibeplay、drrobotics 的 `product/build.sh`，family-moments 的 `display/build.sh`。
 它们还给 `QING_OUT`，镜像放在产品仓库自己的 `out/` 下。不给 `QING_OUT` 时，镜像在 qingos 的 `image/out/`。

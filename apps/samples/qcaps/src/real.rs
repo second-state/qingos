@@ -265,7 +265,7 @@ pub fn weather_event(ev: &Value) {
     *WX_PLACE.lock().unwrap() = place.clone();
     let Some(place) = place else {
         if n == 0 {
-            host::log("还没设家在哪，天气卡先不钉");
+            host::log("no home place yet, the weather card is not pinned");
         }
         return;
     };
@@ -290,7 +290,7 @@ pub fn weather_event(ev: &Value) {
                 .with_field("icon", icon);
             host::push(card);
         }
-        Err(e) => host::log(&format!("查天气没成：{e:#}")),
+        Err(e) => host::log(&format!("cannot get the weather: {e:#}")),
     }
 }
 

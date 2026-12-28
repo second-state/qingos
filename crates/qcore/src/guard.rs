@@ -292,7 +292,7 @@ impl Guard {
         // 要问人的：先问能力现在能不能做。做不了就不问人。
         if spec.risk != Risk::Local {
             if let Err(e) = cap.check(&call.args).await {
-                return Performed::Failed(e.to_string());
+                return Performed::Failed(crate::said::zh_top(&e));
             }
         }
 
@@ -307,7 +307,7 @@ impl Guard {
                     Origin::Event | Origin::Tidy => false,
                     Origin::Person => match self.store.use_grant(&actor.id(), &spec.name, &pin) {
                         Ok(g) => g.is_some(),
-                        Err(e) => return Performed::Failed(e.to_string()),
+                        Err(e) => return Performed::Failed(crate::said::zh_top(&e)),
                     },
                 };
                 if !granted {
@@ -341,7 +341,7 @@ impl Guard {
                         spec.name.clone()
                     };
                     if let Err(e) = self.store.grant(&actor.id(), &scope, standing, &pin) {
-                        return Performed::Failed(e.to_string());
+                        return Performed::Failed(crate::said::zh_top(&e));
                     }
                     if !standing {
                         // 这一次的额度现在就用掉。
@@ -370,20 +370,20 @@ impl Guard {
         let called = tokio::select! {
             r = cap.call(call.args.clone()) => r,
             _ = halt(rx) => {
-                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "全部停下了，不知道做没做", Effect::None, stamp));
+                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "everything stopped, outcome unknown", Effect::None, stamp));
                 return Performed::Unknown("全部停下时它正在做".into());
             }
         };
         let outcome = match called {
             Ok(o) => o,
             Err(e) if crate::capability::is_unknown(&e) => {
-                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "没回应，不知道做没做", Effect::None, stamp));
-                return Performed::Unknown(e.to_string());
+                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "no reply, outcome unknown", Effect::None, stamp));
+                return Performed::Unknown(crate::said::zh_top(&e));
             }
             Err(e) => {
                 // 放行了、做的时候报错：也写一行。报错的字不写，里面可能有私事；全文记录里有。
-                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "报错了，没做成", Effect::None, stamp));
-                return Performed::Failed(e.to_string());
+                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "error, not done", Effect::None, stamp));
+                return Performed::Failed(crate::said::zh_top(&e));
             }
         };
 
@@ -495,9 +495,9 @@ impl Guard {
 /// 放行并做完的一个能力：一行日志。谁做的、替谁、谁按的键、哪个能力、一句话、留了什么痕迹、谁提议的。
 /// 不写参数和结果：里面可能有私事。一句话里的链接替掉：日志里不放链接。
 fn log_line(actor: &str, user: &str, confirmed_by: Option<&str>, capability: &str, summary: &str, effect: Effect, stamp: &Stamp) -> String {
-    let mut l = format!("[guard] {capability} · {} · {} · {actor} 替 {user}", no_links(summary), effect.as_str());
+    let mut l = format!("[guard] {capability} · {} · {} · {actor} for {user}", no_links(summary), effect.as_str());
     if let Some(k) = confirmed_by {
-        l.push_str(&format!(" · {k} 按了键"));
+        l.push_str(&format!(" · {k} pressed the key"));
     }
     for s in [&stamp.agent, &stamp.model].into_iter().flatten() {
         l.push_str(&format!(" · {s}"));
@@ -512,7 +512,7 @@ fn no_links(s: &str) -> String {
     let mut rest = s.as_str();
     while let Some(i) = [rest.find("http://"), rest.find("https://")].into_iter().flatten().min() {
         out.push_str(&rest[..i]);
-        out.push_str("<链接>");
+        out.push_str("<link>");
         let end = rest[i..].find(|c: char| c.is_whitespace() || !c.is_ascii()).map_or(rest.len(), |e| i + e);
         rest = &rest[end..];
     }
@@ -663,7 +663,7 @@ mod tests {
         }
         async fn call(&self, args: Value) -> anyhow::Result<crate::capability::Outcome> {
             if args["timeout"].as_bool().unwrap_or(false) {
-                return Err(anyhow::Error::new(crate::capability::Unknown("t 没回应".into())).context("调 t.slow"));
+                return Err(anyhow::Error::new(crate::capability::Unknown(crate::said::both("t did not reply", "t 没回应"))).context("调 t.slow"));
             }
             std::future::pending().await
         }
@@ -692,7 +692,7 @@ mod tests {
         assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Unknown(_)));
         assert_eq!(
             *lines.lock().unwrap(),
-            ["[guard] t.slow · 没回应，不知道做没做 · none · agent:qing 替 user:dragon", "[guard] t.slow · 全部停下了，不知道做没做 · none · agent:qing 替 user:dragon"]
+            ["[guard] t.slow · no reply, outcome unknown · none · agent:qing for user:dragon", "[guard] t.slow · everything stopped, outcome unknown · none · agent:qing for user:dragon"]
         );
     }
 
@@ -710,7 +710,7 @@ mod tests {
         let mut rx = bus.subscribe();
         let r = g.perform_by(&call, &Principal::agent("qing"), &Principal::user("dragon"), &mut rx, Origin::Person, &Stamp::default()).await;
         assert!(matches!(r, Performed::Failed(_)));
-        assert_eq!(*lines.lock().unwrap(), ["[guard] t.read · 报错了，没做成 · none · agent:qing 替 user:dragon"]);
+        assert_eq!(*lines.lock().unwrap(), ["[guard] t.read · error, not done · none · agent:qing for user:dragon"]);
     }
 
     /// 做完一件不可逆的事：写一行日志，里面有谁按的键和谁提议的。没做的不写。
@@ -740,7 +740,7 @@ mod tests {
         assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &stamp).await, Performed::Done { .. }));
         assert_eq!(
             *lines.lock().unwrap(),
-            ["[guard] pay.send · 付了 5 块 · permanent · agent:qing 替 user:dragon · user:dragon 按了键 · qing@1#abcd · main:claude"]
+            ["[guard] pay.send · 付了 5 块 · permanent · agent:qing for user:dragon · user:dragon pressed the key · qing@1#abcd · main:claude"]
         );
     }
 
@@ -750,13 +750,13 @@ mod tests {
         let stamp = Stamp { agent: Some("qing@1#abcd".into()), model: Some("main:claude".into()) };
         assert_eq!(
             log_line("agent:qing", "user:dragon", Some("user:dragon"), "order.place", "下单了：麻辣烫", Effect::Permanent, &stamp),
-            "[guard] order.place · 下单了：麻辣烫 · permanent · agent:qing 替 user:dragon · user:dragon 按了键 · qing@1#abcd · main:claude"
+            "[guard] order.place · 下单了：麻辣烫 · permanent · agent:qing for user:dragon · user:dragon pressed the key · qing@1#abcd · main:claude"
         );
         assert_eq!(
             log_line("user:dragon", "user:dragon", None, "list.add", "打开了 https://a.b/c?k=1 看\n完了", Effect::Reversible, &Stamp::default()),
-            "[guard] list.add · 打开了 <链接> 看 完了 · reversible · user:dragon 替 user:dragon"
+            "[guard] list.add · 打开了 <link> 看 完了 · reversible · user:dragon for user:dragon"
         );
-        assert_eq!(no_links("见http://x.y/z。"), "见<链接>。");
+        assert_eq!(no_links("见http://x.y/z。"), "见<link>。");
     }
 
     /// 远端可逆的能力，说明可以换：换了就是 app 升级改了它。

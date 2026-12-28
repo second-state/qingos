@@ -48,7 +48,7 @@ pub fn submit(w: WifiCfg) -> bool {
 
 #[cfg(not(target_os = "linux"))]
 pub async fn setup(_name: &str, _psk: &str, _timeout: std::time::Duration) -> anyhow::Result<Option<WifiCfg>> {
-    anyhow::bail!("配网热点只在 Linux 上")
+    anyhow::bail!("the setup access point works only on Linux")
 }
 
 /// 开热点等人来填：先扫一遍附近的网络，再开热点（名字 `name`、口令 `psk`）、DHCP、DNS，
@@ -63,19 +63,19 @@ pub async fn setup(name: &str, psk: &str, timeout: std::time::Duration) -> anyho
     use std::time::Duration;
 
     if !(8..=63).contains(&psk.len()) {
-        bail!("配网热点的口令要 8 到 63 个字符");
+        bail!("the setup access point password must be 8 to 63 characters");
     }
     let _busy = crate::BUSY.lock().await;
     // UNO Q 的无线网卡等 modem 起来才有（开机没配 Wi‑Fi 时 bring_up 不等它）。
     let wl = match wifi::first_wireless() {
         Some(w) => w,
-        None => crate::wait_wireless(Duration::from_secs(30)).await.ok_or_else(|| anyhow!("没有无线网卡"))?,
+        None => crate::wait_wireless(Duration::from_secs(30)).await.ok_or_else(|| anyhow!("no wireless network card"))?,
     };
     ifconfig::up(&wl)?;
     let w = wl.clone();
     match tokio::task::spawn_blocking(move || wifi::scan(&w, Duration::from_secs(10))).await? {
-        Ok(list) => *NEARBY.lock().unwrap() = list.into_iter().filter(|n| n.wpa2).collect(),
-        Err(e) => eprintln!("[ap] 扫不了附近的 Wi‑Fi：{e:#}"),
+        Ok(list) => *NEARBY.lock().unwrap() = list.into_iter().filter(|n| n.security == crate::nl80211::Security::Psk).collect(),
+        Err(e) => eprintln!("[ap] cannot scan for Wi‑Fi: {e:#}"),
     }
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -91,24 +91,24 @@ pub async fn setup(name: &str, psk: &str, timeout: std::time::Duration) -> anyho
             back_to_station(&wl);
             return Err(e);
         }
-        Err(_) => bail!("热点那条线程没了"),
+        Err(_) => bail!("the access point thread died"),
     }
     let dhcp = {
         let wl = wl.clone();
         tokio::spawn(async move {
             if let Err(e) = crate::dhcp::serve(&wl, ADDR, true).await {
-                eprintln!("[ap] DHCP 停了：{e:#}");
+                eprintln!("[ap] DHCP stopped: {e:#}");
             }
         })
     };
     let dns = tokio::spawn(async move {
         if let Err(e) = crate::dns::answer_all(ADDR).await {
-            eprintln!("[ap] DNS 停了：{e:#}");
+            eprintln!("[ap] DNS stopped: {e:#}");
         }
     });
     let (tx, rx) = tokio::sync::oneshot::channel();
     *SUBMIT.lock().unwrap() = Some(tx);
-    eprintln!("[ap] 热点「{name}」开了，配网页 http://{ADDR}/");
+    eprintln!("[ap] access point \"{name}\" is on, setup page http://{ADDR}/");
 
     let got = tokio::time::timeout(timeout, rx).await.ok().and_then(Result::ok);
     *SUBMIT.lock().unwrap() = None;
@@ -120,10 +120,10 @@ pub async fn setup(name: &str, psk: &str, timeout: std::time::Duration) -> anyho
     dhcp.abort();
     dns.abort();
     if let Ok(Err(e)) = thread.await {
-        eprintln!("[ap] 热点出过错：{e:#}");
+        eprintln!("[ap] the access point had an error: {e:#}");
     }
     back_to_station(&wl);
-    eprintln!("[ap] 热点关了");
+    eprintln!("[ap] the access point is off");
     Ok(got)
 }
 
@@ -139,7 +139,7 @@ fn back_to_station(ifname: &str) {
         Ok(())
     })();
     if let Err(e) = r {
-        eprintln!("[ap] 网卡换不回普通的：{e:#}");
+        eprintln!("[ap] cannot switch the network card back to normal: {e:#}");
     }
 }
 
@@ -249,7 +249,7 @@ mod mlme {
                 match s.register_frame(idx, stype) {
                     Ok(()) => {}
                     // 有的网卡自己答探测（按 start_ap 给的样子）。
-                    Err(e) if stype == PROBE_REQ => eprintln!("[ap] {e:#}（网卡自己答探测）"),
+                    Err(e) if stype == PROBE_REQ => eprintln!("[ap] {e:#} (the network card answers probes itself)"),
                     Err(e) => return Err(e),
                 }
             }
@@ -284,7 +284,7 @@ mod mlme {
                 REASSOC_REQ => self.assoc(sa, body, true),
                 DISASSOC | DEAUTH => {
                     if self.stas.remove(&sa).is_some() {
-                        eprintln!("[ap] {} 走了", mac_str(&sa));
+                        eprintln!("[ap] {} left", mac_str(&sa));
                     }
                     self.s.del_station(self.idx, &sa).ok();
                     Ok(())
@@ -292,7 +292,7 @@ mod mlme {
                 _ => Ok(()),
             };
             if let Err(e) = r {
-                eprintln!("[ap] {}：{e:#}", mac_str(&sa));
+                eprintln!("[ap] {}: {e:#}", mac_str(&sa));
             }
         }
 
@@ -347,7 +347,7 @@ mod mlme {
                 // 重新关联：先删掉内核里旧的那条。
                 self.s.del_station(self.idx, &sa).ok();
                 if let Err(e) = self.s.new_station(self.idx, &sa, aid, listen, &rates) {
-                    eprintln!("[ap] {}：{e:#}", mac_str(&sa));
+                    eprintln!("[ap] {}: {e:#}", mac_str(&sa));
                     status = 1;
                 }
             }
@@ -372,7 +372,7 @@ mod mlme {
         /// 收到的一个握手帧。
         pub fn eapol_in(&mut self, sa: [u8; 6], f: &[u8]) {
             if let Err(e) = self.eapol_step(sa, f) {
-                eprintln!("[ap] {}：{e:#}", mac_str(&sa));
+                eprintln!("[ap] {}: {e:#}", mac_str(&sa));
             }
         }
 
@@ -389,12 +389,12 @@ mod mlme {
                     if wpa::mic(&kck, f) != k.mic {
                         if !sta.told {
                             sta.told = true;
-                            eprintln!("[ap] {} 的握手第二帧 MIC 对不上：它用的口令不对", mac_str(&sa));
+                            eprintln!("[ap] bad MIC in handshake message 2 from {}: it used a wrong password", mac_str(&sa));
                         }
                         return Ok(());
                     }
                     if ie(&k.data, 48) != sta.rsn.get(2..) {
-                        anyhow::bail!("握手第二帧的 RSN 元素和关联时的不一样，不理它");
+                        anyhow::bail!("the RSN element in handshake message 2 differs from the one at association, ignored");
                     }
                     sta.stage = Stage::Sent3 { kck, kek: ptk[16..32].try_into().unwrap(), tk: ptk[32..48].try_into().unwrap() };
                     sta.tries = 0;
@@ -409,7 +409,7 @@ mod mlme {
                     sta.stage = Stage::Done;
                     self.s.new_key_pairwise(self.idx, &sa, &tk)?;
                     self.s.set_authorized(self.idx, &sa)?;
-                    eprintln!("[ap] {} 连上来了，钥匙装好了", mac_str(&sa));
+                    eprintln!("[ap] {} connected, keys installed", mac_str(&sa));
                 }
                 Stage::Authed | Stage::Done => {}
             }
@@ -445,11 +445,11 @@ mod mlme {
                     wpa::sign(kck, &mut f);
                 }
                 if let Err(e) = self.eapol.send_to(mac, &f) {
-                    eprintln!("[ap] {}：{e:#}", mac_str(mac));
+                    eprintln!("[ap] {}: {e:#}", mac_str(mac));
                 }
             }
             for mac in gone {
-                eprintln!("[ap] {} 握手没成（口令多半不对），断开它", mac_str(&mac));
+                eprintln!("[ap] the handshake with {} failed (probably a wrong password), disconnecting it", mac_str(&mac));
                 self.stas.remove(&mac);
                 self.s.del_station(self.idx, &mac).ok();
             }
@@ -472,7 +472,7 @@ mod mlme {
 
     fn random<const N: usize>() -> [u8; N] {
         let mut b = [0u8; N];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).expect("随机数拿不到");
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).expect("cannot get random numbers");
         b
     }
 

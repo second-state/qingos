@@ -5,6 +5,7 @@
 //! 不然命令放一个指到外面的符号链接，就能让运行时替它写出去。
 //! 不看命令的字来判断危不危险：靠隔离保证它出不去。
 
+use qcore::said::both;
 use crate::isolate::{self, Confine};
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
@@ -55,7 +56,7 @@ fn free_bytes(dir: &std::path::Path) -> u64 {
 impl Workspace {
     /// 建好目录，交给工作区的那个用户。四个能力共用这一份。
     pub fn new(cfg: WorkspaceCfg, bus: Bus) -> Result<Arc<Self>> {
-        std::fs::create_dir_all(&cfg.dir).map_err(|e| anyhow!("建不了工作区 {}：{e}", cfg.dir))?;
+        std::fs::create_dir_all(&cfg.dir).map_err(|e| anyhow!("cannot create the workspace {}: {e}", cfg.dir))?;
         if nix::unistd::geteuid().is_root() {
             let id = Some(cfg.uid);
             nix::unistd::chown(cfg.dir.as_str(), id.map(nix::unistd::Uid::from_raw), id.map(nix::unistd::Gid::from_raw))?;
@@ -126,12 +127,12 @@ tar -cf - "$@" | base64"#;
         let keep = max / 3 * 4 + max / 50 + 1024;
         let r = self.exec("sh", &["-c", script, "sh", dir], None, keep).await?;
         if r.code != Some(0) {
-            bail!("打不了包：{}", r.stderr.trim());
+            bail!(both(format!("cannot pack: {}", r.stderr.trim()), format!("打不了包：{}", r.stderr.trim())));
         }
         if r.stdout.len() >= keep {
-            bail!("源码太大（超过 {} MB）。assets 里放小一点的图和声音", max >> 20);
+            bail!(both(format!("the source is too large (more than {} MB). Use smaller images and sounds in assets", max >> 20), format!("源码太大（超过 {} MB）。assets 里放小一点的图和声音", max >> 20)));
         }
-        qcore::build::unbase64(&r.stdout).ok_or_else(|| anyhow!("打包的输出不是 base64"))
+        qcore::build::unbase64(&r.stdout).ok_or_else(|| anyhow!("the packed output is not base64"))
     }
 
     /// 要改工作区了（ADR 0063 第 6 条）：这一轮第一次改当前项目，先给它留一份在 `.prev/` 里，屏上画「在改」。
@@ -141,8 +142,8 @@ tar -cf - "$@" | base64"#;
             let script = r#"[ -d "$1" ] || exit 0; rm -rf -- ".prev/$1" && mkdir -p .prev && cp -a -- "$1" ".prev/$1""#;
             match self.exec("sh", &["-c", script, "sh", &dir], None, KEEP).await {
                 Ok(r) if r.code == Some(0) => {}
-                Ok(r) => eprintln!("[workspace] 给 {dir} 留不下上一版：{}", r.stderr.trim()),
-                Err(e) => eprintln!("[workspace] 给 {dir} 留不下上一版：{e:#}"),
+                Ok(r) => eprintln!("[workspace] cannot keep the previous version of {dir}: {}", r.stderr.trim()),
+                Err(e) => eprintln!("[workspace] cannot keep the previous version of {dir}: {e:#}"),
             }
         }
         if let Some(dir) = qcore::project::current() {
@@ -155,7 +156,7 @@ tar -cf - "$@" | base64"#;
         let script = r#"for d in */; do d=${d%/}; [ -f "$d/app.toml" ] || continue; p=0; [ -d ".prev/$d" ] && p=1; echo "$p $d"; done"#;
         let r = self.exec("sh", &["-c", script], None, KEEP).await?;
         if r.code != Some(0) {
-            bail!("列不出项目：{}", r.stderr.trim());
+            bail!(both(format!("cannot list the projects: {}", r.stderr.trim()), format!("列不出项目：{}", r.stderr.trim())));
         }
         let mut out: Vec<(String, bool)> = r.stdout.lines().filter_map(|l| l.split_once(' ')).map(|(p, d)| (d.to_string(), p == "1")).collect();
         out.sort();
@@ -167,7 +168,7 @@ tar -cf - "$@" | base64"#;
         let script = r#"[ -d ".prev/$1" ] || { echo "$1 没有上一版" >&2; exit 2; }; rm -rf -- "$1" && mv -- ".prev/$1" "$1""#;
         let r = self.exec("sh", &["-c", script, "sh", dir], None, KEEP).await?;
         if r.code != Some(0) {
-            bail!("退不回去：{}", r.stderr.trim());
+            bail!(both(format!("cannot go back: {}", r.stderr.trim()), format!("退不回去：{}", r.stderr.trim())));
         }
         Ok(())
     }
@@ -180,20 +181,20 @@ for f in Cargo.toml app.toml; do [ -f "$1/$f" ] && sed -i "s/{{name}}/$1/g" "$1/
 exit 0"#;
         let r = self.exec("sh", &["-c", script, "sh", dir], Some(tar), KEEP).await?;
         if r.code != Some(0) {
-            bail!("建不了 {dir}：{}", r.stderr.trim());
+            bail!(both(format!("cannot create {dir}: {}", r.stderr.trim()), format!("建不了 {dir}：{}", r.stderr.trim())));
         }
         Ok(())
     }
 
     async fn write_all(&self, path: &str, content: &str) -> Result<()> {
         if content.len() > FILE_MAX {
-            bail!("内容太大（超过 {FILE_MAX} 字节）");
+            bail!(both(format!("the content is too large (more than {FILE_MAX} bytes)"), format!("内容太大（超过 {FILE_MAX} 字节）")));
         }
         // 先写到旁边的临时文件再改名：写到一半断了，原来的文件还在。
         let script = r#"mkdir -p -- "$(dirname -- "$1")" && cat > "$1.tmp.$$" && mv -f -- "$1.tmp.$$" "$1""#;
         let r = self.exec("sh", &["-c", script, "sh", path], Some(content.as_bytes()), KEEP).await?;
         if r.code != Some(0) {
-            bail!("没写成：{}", r.stderr.trim());
+            bail!(both(format!("not written: {}", r.stderr.trim()), format!("没写成：{}", r.stderr.trim())));
         }
         Ok(())
     }
@@ -211,11 +212,11 @@ async fn run_with_floor(spec: &isolate::Spec, bus: &Bus, stdin: Option<&[u8]>, k
     let rw: Vec<PathBuf> = spec.confine.as_ref().map(|c| c.rw.clone()).unwrap_or_default();
     let low = |min: u64| rw.iter().any(|d| free_bytes(d) < min);
     if low(floor) {
-        bail!("工作区所在的盘快满了（不到 {} MiB）。先删掉用不着的文件", floor >> 20);
+        bail!(both(format!("the workspace disk is almost full (less than {} MiB free). Delete files that you do not need", floor >> 20), format!("工作区所在的盘快满了（不到 {} MiB）。先删掉用不着的文件", floor >> 20)));
     }
     let mut spawned = isolate::spawn(&spec)?;
     if !spawned.isolated {
-        eprintln!("[{}] 没有隔离（不是 root）：只在开发机上这样跑", spec.name);
+        eprintln!("[{}] not isolated (not root): run it like this only on a development computer", spec.name);
     }
     let pid = spawned.pid as i32;
     let mut child_in = spawned.child.stdin.take();
@@ -498,7 +499,7 @@ mod tests {
         let free = free_bytes(&dir);
         let spec = |c: &str| w.spec("sh", &["-c", c]);
         let e = run_with_floor(&spec("echo 不该跑"), &w.bus, None, KEEP, 60, u64::MAX).await.err().expect("盘不够就不跑");
-        assert!(e.to_string().contains("快满了"), "{e}");
+        assert!(e.to_string().contains("almost full"), "{e}");
         // 门槛比现在剩的少 4 MiB：一兆一兆地写，写到第五兆前后就该被杀掉。
         let r = run_with_floor(&spec("for i in $(seq 1 64); do yes 0123456789abcdef | head -c 1048576 > f$i; sync; sleep 0.2; done"), &w.bus, None, KEEP, 60, free - (4 << 20)).await.unwrap();
         let n = std::fs::read_dir(&dir).unwrap().count();

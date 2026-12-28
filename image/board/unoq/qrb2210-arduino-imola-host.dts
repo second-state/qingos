@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 // 退路：USB 口硬写成主机。Type-C 那套（ANX7625 + TCPM）要是在板子上没谈拢，扩展坞就看不见；
 // 启动项里把 devicetree 换成这份，dwc3 不等谁来定角色，直接当主机。代价是 USB-C 不能当设备用。
 #include "qcom/qrb2210-arduino-imola.dts"

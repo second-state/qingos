@@ -244,7 +244,7 @@ rate_hz = 60
   第 (x, y) 个点在 `pixels[(y * 640 + x) * 2]` 和它后面一个字节。画完 `frame.show()`。
 - 系统一直显示最后交的那一帧。画面没变就不用交，省电。
 - 系统不放大：一个像素就是屏上一个像素，放在屏中间，四周涂黑。720×480 的掌机上左右各 40 个黑点。
-- 屏比 640×480 小的机型上，app 起不来，日志写着原因：`[app] color 起不来，跳过：color 装不上：要 640×480 的屏（清单的 frame），这台的屏是 480×320`。
+- 屏比 640×480 小的机型上，app 起不来，日志写着原因：`[app] cannot start color, skipped: cannot install color: it needs a 640×480 screen (frame in the manifest), this screen is 480×320`。
 - 写了 `frame` 的 app 只交 `Frame565`：调 240×160 的 `Frame::show()` 回 false。没写的调 `Frame565::show()` 也回 false。
 - 键、音调、短录音、随时存档、等连都照旧。
 - 截图（菜单键加 A、`vibeplay shot`）存 640×480 的 PNG，不放大。`vibeplay run` 的窗口是 720×480，画面在中间。网页版还不认。
@@ -256,7 +256,7 @@ rate_hz = 60
 vibeplay run <app>                                       # 开窗口玩：放大 3 倍，方向键、X=A、Z=B，Esc 退出
 vibeplay run <app> --headless --frames 60 --input 脚本   # 不开窗口，印出发的音调
 vibeplay shot <app> --frames 30 --input 脚本 --out a.png # 第 30 帧存成 PNG
-vibeplay push <app>                                      # 推到开着开发者模式的设备上（POST /api/apps/push）
+vibeplay push <app>                                      # 推到设备上，设备屏上按 A 装（POST /api/apps/push）
 ```
 
 画面、按键、声音的代码在 qingos-sdk 的 qfull 里：设备的运行时和 `vibeplay` 用同一份。
@@ -264,8 +264,10 @@ vibeplay push <app>                                      # 推到开着开发者
 
 设备这头装整屏 app 有两条路，都只收不要权限的整屏 app：
 
-- 开发者模式下 `POST /api/apps/push`，请求体是包。同名的直接换掉、打开；新的屏上问一句，人按 A 才装。
+- `POST /api/apps/push`，请求体是包。设备屏上问一句，列出要的权限，人按 A 才装；装完打开。不要开发者模式（ADR 0080 第 9 条）。
+  不在开发者模式时每次都问。开发者模式下同名的直接换，只有新的、多要权限的、换集市装的或预装的才问。
 - 机型配置写了 `[card]` 的，开机时装插着的卡上 `dir` 目录里扩展名是 `ext` 的包。卡是人插的，不问。
+  和预装的、集市或控制台装的 app 同名时不装，日志里说一句（ADR 0034 第 10 条）。
 
 ### 和别的设备上的自己说话：局域网的通道
 
@@ -273,6 +275,7 @@ vibeplay push <app>                                      # 推到开着开发者
 
 - `host::lan_send(&bytes)` 广播一段，最长 1200 字节。自己收不到自己发的。没要、太长、网还没起来回 false。
 - `host::lan_recv()` 取收到的最早一段，没有回 None。系统最多替你留 32 段，旧的先丢。要轮着取：定频调用里取，或者定时取。
+- 写了 `lan` 的不能从卡上装、从开发机推（ADR 0034 第 10 条）：在控制台「装 app」里装。
 - 内容是什么你自己定。系统不看，不配对，不验来源：同一个局域网里谁都能发。收到的别当成人说的。
 - 所以收到以后能做的事要小，要有开关、默认关。小黄鸭的「一起唱」是例子：开着才跟着唱，最坏是吵。
 - 包会丢，也会重复：要紧的发几遍，按编号去重。每发一段，系统记一行日志。
@@ -298,8 +301,8 @@ vibeplay push <app>                                      # 推到开着开发者
   清单再写 `background = true` 的例外（docs/adr/0042），见下一节。
   普通的 app 装上就开，卸了才关。你的实例重建（panic、死循环）时，系统断掉所有连接：你记着的握手状态都没了，让对方重连。
 - 两个 app 要同一个端口，后装的装不上。
-- 日志：开端口、撤端口、每条连接来和走，各记一行（`[listen] echo 7343 来了 192.168.1.20`）。收发的内容不记。
-- 不要权限的整屏 app 才能从卡上装、从开发机推（ADR 0034）。写了 `listen` 的不算：在控制台「装 app」里装，人看得到。
+- 日志：开端口、撤端口、每条连接来和走，各记一行（`[listen] echo 7343 connected 192.168.1.20`）。收发的内容不记。
+- 不要权限的整屏 app 才能从卡上装、从开发机推（ADR 0034）。写了 `listen`、`mdns` 的不算：在控制台「装 app」里装，人看得到。
 - 开发机上：`vibeplay run` 照清单真开端口，`QING_LISTEN_PORT` 换端口，几个仿真互不串。mDNS 只记日志，不发。
   连接上的事在每一帧开头交给你。`crates/full-echo` 是例子：收一行回一行，收到 `bye` 关掉。
 - 单元测试里：`host::test::conn_event(id, Conn::Line(..))` 排一件事，`pump()` 送进 app；`conn_sent()`、`conn_closed()`、`mdns()` 看你做了什么。
@@ -315,7 +318,7 @@ vibeplay push <app>                                      # 推到开着开发者
   系统叠一层，写着你的名字和这句话，两个按钮「去看看」「接着玩」。「去看看」把你换到前台；B 或菜单键是接着玩。
   英文和中文各一句，界面是哪种用哪种，中文空着用英文。最多 60 个字。字是系统画的，你画不了这一层。
 - 30 秒里最多叫一次。没写 `background`、合着盖、叫得太勤、text 空着回 false。你自己就在前台时不叠。
-- 日志：`[call] echo 在后台收连接`、`[call] echo 停下了 skyfire`、`[call] 人去看 echo`。那句话不记。
+- 日志：`[call] echo accepts connections in the background`、`[call] echo paused skyfire`、`[call] the person opened echo`。那句话不记。
 - 单元测试里：`host::test::called()` 看你叫了什么。
 
 ### 让人直接开你：摇杆
@@ -581,10 +584,10 @@ qing app pack apps/list                     # 打成 list-0.2.0.tar.gz（清单 
 qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清单、拷进去、下次开机起（目录也行）
 ```
 
-`.cwasm` 和设备上 wasmtime 的版本绑在一起：运行时升级了要重编 app。2026-10-22 定了就这样（longzhi/qingos#3 的第二条路）：
-设备上不带编译器；换了 wasmtime 版本的升级，出包前在开发机上把后装的 app 也重新编、重新打包，升级后再装一次。
-没重装的 app 开机时起不来：运行时跳过它，屏上说一声「某某起不来」，别的照常用（不会因为它让整台起不来、把升级退回去）。
-错里写着要重新打包。包里一直留着 `.wasm`，以后要换成设备上编，格式不用改。
+后装的 app 只用包里的 `.wasm`（2026-12-13 起，ADR 0034 第 9 条）。包里的 `.cwasm` 在装的时候删掉，设备第一次起它时从 `.wasm` 编，放在 app 目录的 `.native/` 里。
+所以包里一定要有 `.wasm`，command 要是包里的 `bin/<名字>.cwasm`。没有 `.wasm` 的包装不上。包里也不能有符号链接。
+`.wasm` 不能超过 32 MB，包解开不能超过 128 MB。
+`.cwasm` 和 wasmtime 的版本绑在一起。运行时升级换了 wasmtime，旁边有 `.wasm` 的 app 开机自己重编，不用重新打包。
 
 人用的路在控制台「app」：填包的网址，系统拿下来、解开、把清单给人看（要不要网、收哪些事件、带不带人格），
 人点「装上」才装。装完立刻起：能力和人格当场登记，不用重启。卸也是立刻停。出厂的卸不掉。屏上的「设置 → app」能看、能卸。

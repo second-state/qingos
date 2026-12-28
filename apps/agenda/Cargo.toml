@@ -3,6 +3,7 @@ name = "agenda"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "擎的第一个 app：日程"
 
 [lib]

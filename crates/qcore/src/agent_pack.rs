@@ -157,16 +157,16 @@ impl AgentPack {
     /// 自带的那份。
     pub fn builtin() -> Self {
         let files = BUILTIN.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Self::from_parts(BUILTIN_TOML, files, vec![]).expect("自带的 agent 包坏了")
+        Self::from_parts(BUILTIN_TOML, files, vec![]).expect("the built-in agent pack is damaged")
     }
 
     /// 读一个目录：`agent.toml` 加 `prompts/<名字>.md`。
     pub fn load(dir: &Path) -> Result<Self> {
-        let toml = std::fs::read_to_string(dir.join("agent.toml")).with_context(|| format!("读 {}/agent.toml", dir.display()))?;
+        let toml = std::fs::read_to_string(dir.join("agent.toml")).with_context(|| format!("read {}/agent.toml", dir.display()))?;
         let mut files = BTreeMap::new();
         for name in PROMPTS {
             let p = dir.join("prompts").join(format!("{name}.md"));
-            let text = std::fs::read_to_string(&p).with_context(|| format!("读 {}", p.display()))?;
+            let text = std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?;
             files.insert(name.to_string(), text);
         }
         for name in OPTIONAL {
@@ -196,7 +196,7 @@ impl AgentPack {
         match Self::load(Path::new(dir)) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("[agent] {dir} 用不了（{e:#}），用自带的包");
+                eprintln!("[agent] cannot use {dir} ({e:#}), using the built-in pack");
                 Self::builtin()
             }
         }
@@ -206,11 +206,11 @@ impl AgentPack {
         let m: Manifest = toml::from_str(toml).context("agent.toml")?;
         // 日期串按字面比：2026-10-22 < 2026-11-01。
         if m.host.as_str() > HOST_API {
-            bail!("包要宿主接口 {}，这个运行时只有 {HOST_API}", m.host);
+            bail!("the pack needs host interface {}, this runtime has only {HOST_API}", m.host);
         }
         for name in PROMPTS {
             if !prompts.contains_key(*name) {
-                bail!("包里少了 prompts/{name}.md");
+                bail!("the pack does not have prompts/{name}.md");
             }
         }
         let mut h = Fnv::default();

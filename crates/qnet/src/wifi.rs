@@ -463,6 +463,7 @@ pub mod nl {
     const ATTR_CONTROL_PORT: u16 = 68;
     const ATTR_PRIVACY: u16 = 70;
     const ATTR_STATUS_CODE: u16 = 72;
+    const ATTR_TIMED_OUT: u16 = 65;
     const ATTR_REASON_CODE: u16 = 54;
     const ATTR_DISCONNECTED_BY_AP: u16 = 71;
     const ATTR_CIPHER_SUITES_PAIRWISE: u16 = 73;
@@ -813,6 +814,10 @@ pub mod nl {
                 _ if event_ifindex(r) != Some(idx) => None,
                 CMD_CONNECT => {
                     let a = attrs(&r.attrs);
+                    // 热点一直没答时，内核也给状态码 1，另外带这个标记：那不是热点拒绝。
+                    if find(&a, ATTR_TIMED_OUT).is_some() {
+                        return Some(Err(anyhow!("timeout, the access point did not answer")));
+                    }
                     let status = find(&a, ATTR_STATUS_CODE).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).unwrap_or(0);
                     Some(if status == 0 { Ok(()) } else { Err(anyhow!("the access point refused the association (status code {status})")) })
                 }

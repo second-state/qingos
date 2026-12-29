@@ -679,8 +679,37 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let body: Value = req.json().unwrap_or(Value::Null);
             let secs = body["secs"].as_u64();
             let times = body["times"].as_u64().unwrap_or(1).clamp(1, 1000);
+            // 查醒来时重启的原因用（12-29）：
+            // "test"：freezer、devices、platform、processors、core，走到这一段就回头，不真睡（/sys/power/pm_test）。
+            // "unbind"：睡以前先拆下一个设备的驱动，看是不是它：{"bus":"sdio","driver":"rtw_8821cs","device":"mmc1:0001:1"}。拆了要重启才回来。
+            // 设备一个一个来，不同时：重启以后才说得清停在哪一个（sleeplog.rs 的 kernel_line）。
+            let test = body["test"].as_str().unwrap_or("none").to_string();
+            if !["none", "freezer", "devices", "platform", "processors", "core"].contains(&test.as_str()) {
+                return Response::json(json!({"ok":false,"error":"test 不认得"})).status(400).write(&mut sock).await;
+            }
+            let part = |k: &str| body["unbind"][k].as_str().filter(|v| !v.is_empty() && !v.contains('/') && *v != "." && *v != "..").map(str::to_string);
+            let unbind = match (&body["unbind"], part("bus"), part("driver"), part("device")) {
+                (Value::Null, ..) => None,
+                (_, Some(b), Some(dr), Some(de)) => Some((format!("/sys/bus/{b}/drivers/{dr}/unbind"), de)),
+                _ => return Response::json(json!({"ok":false,"error":"unbind 要写 bus、driver、device"})).status(400).write(&mut sock).await,
+            };
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(1));
+                if let Some((path, device)) = unbind {
+                    match std::fs::write(&path, &device) {
+                        Ok(()) => eprintln!("[console] {device} written to {path}"),
+                        Err(e) => return eprintln!("[console] cannot write {device} to {path}: {e}"),
+                    }
+                }
+                if let Err(e) = std::fs::write("/sys/power/pm_async", "0") {
+                    eprintln!("[console] cannot turn off async suspend: {e}");
+                }
+                // 没开 PM_DEBUG 的内核没有这个文件：不试分段时不管。
+                if let Err(e) = std::fs::write("/sys/power/pm_test", &test) {
+                    if test != "none" {
+                        return eprintln!("[console] cannot set pm_test to {test}: {e}");
+                    }
+                }
                 for n in 1..=times {
                     if let Some(secs) = secs {
                         // 先清掉旧的闹钟再定新的：还有没到点的闹钟时直接写会报忙。
@@ -690,7 +719,8 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                             return;
                         }
                     }
-                    eprintln!("[console] suspend {n}/{times}: writing mem");
+                    eprintln!("[console] suspend {n}/{times}: writing mem (test {test})");
+                    save_log_now();
                     let t = std::time::SystemTime::now();
                     match std::fs::write("/sys/power/state", "mem") {
                         Ok(()) => eprintln!("[console] woke up {n}/{times}: {:.0} s passed on the wall clock", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
@@ -1476,6 +1506,21 @@ fn percent_decode(s: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_default()
+}
+
+/// 请 qinit 马上把日志存到盘上，等它存完，最多五秒（qinit 的 `SAVE_LOG_FILE`）。
+fn save_log_now() {
+    const FILE: &str = "/run/qing.save-log";
+    if std::fs::write(FILE, "").is_err() {
+        return;
+    }
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if !std::path::Path::new(FILE).exists() {
+            return;
+        }
+    }
+    eprintln!("[console] the log was not saved before the suspend");
 }
 
 fn authorized(inner: &Inner, req: &Request, ip: std::net::IpAddr) -> bool {

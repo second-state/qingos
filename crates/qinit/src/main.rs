@@ -73,7 +73,11 @@ fn main() {
     rotate_boot_log();
     // 按天的日志：一分钟写一次盘，留三十天（daylog.rs）。
     std::thread::spawn(daylog::keep);
-    if let Some(l) = sleeplog::read().as_ref().and_then(sleeplog::line) {
+    let slept = sleeplog::read();
+    if let Some(l) = slept.as_ref().and_then(sleeplog::kernel_line) {
+        say(&l);
+    }
+    if let Some(l) = slept.as_ref().and_then(sleeplog::line) {
         say(&l);
     }
     std::thread::spawn(start_remoteprocs);
@@ -1128,8 +1132,15 @@ fn save_boot_log() {
 /// 头十分钟十五秒存一次（开机出事多在这时），之后十分钟一次，少写 eMMC。运行时退出、关机、重启前另外各存一次。
 fn keep_boot_log() {
     for i in 0u32.. {
-        sleep(Duration::from_secs(if i < 40 { 15 } else { 600 }));
+        for _ in 0..if i < 40 { 15 } else { 600 } {
+            sleep(Duration::from_secs(1));
+            // 控制台试休眠以前要存一次：睡下以后可能回不来（qconsole 的 /api/debug/suspend）。存好了删掉这个文件。
+            if Path::new(SAVE_LOG_FILE).exists() {
+                break;
+            }
+        }
         save_boot_log();
+        let _ = fs::remove_file(SAVE_LOG_FILE);
     }
 }
 
@@ -1204,6 +1215,8 @@ fn attach_console() -> File {
 
 /// 运行时说的话也留一份在 /run/qing.log（内存里，不带终端的颜色），控制台页面能看——板子上没接串口的时候靠这个。
 const LOG_FILE: &str = "/run/qing.log";
+/// 有这个文件就马上存一次日志（`keep_boot_log`）。qconsole 里写着同一个路径。
+const SAVE_LOG_FILE: &str = "/run/qing.save-log";
 const LOG_CAP: u64 = 256 * 1024;
 
 fn spawn_runtime(console: &File, dev: bool) -> std::io::Result<std::process::Child> {

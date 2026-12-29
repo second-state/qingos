@@ -12,10 +12,12 @@
   - 正在连 Wi‑Fi 时，屏不自己回家，也不变暗。
   - 点「连接」以后，Wi‑Fi 页回到第一页：在连什么、没连上的原因都写在那里。
   - 加入见过的 Wi‑Fi 时，先只扫它上次在的频率，扫不到再全扫。
-- **去掉了**：查热点用的录包（`[wifi-tap]`）、`POST /api/debug/wifi-join`、板子 rg34xxsp 的内核补丁 0164 和 0165。内核和 `v0.3.1` 一样。
+  - 看门狗最多隔两秒喂一次，超时照驱动实际的数。原来 rg34xxsp 上隔十秒：休眠醒来时，内核恢复硬件最坏只剩约 6 秒，慢一点就被重启。
+  - 查 rg34xxsp 休眠后重启的原因：内核把恢复到哪一步、哪个设备写进 RTC 寄存器（新的内核补丁 0164），开机日志写 `last suspend, kernel part`。`POST /api/debug/suspend` 多了 `test`、`unbind`。查清以后去掉。
+- **去掉了**：查热点用的录包（`[wifi-tap]`）、`POST /api/debug/wifi-join`、板子 rg34xxsp 原来的内核补丁 0164 和 0165。
 - **Gloria**：`f76c9592`，和 `v0.3.0` 一样。
-- **验过的**：`qnet`、`qdevice`、`qscreen`、`qconsole` 的测试，边界和日志的 lint。
-- **没验的**：真机没上。QEMU 里的脚本，发布前在 dragon 的 Mac 上跑。
+- **验过的**：`qnet`、`qdevice`、`qscreen`、`qconsole`、`qinit` 的测试，边界和日志的 lint。
+- **没验的**：真机没上，合盖休眠还是关着的。QEMU 里的脚本，发布前在 dragon 的 Mac 上跑。
 
 ## v0.3.3（2026-12-28）
 

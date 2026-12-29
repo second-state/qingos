@@ -2,9 +2,16 @@ QingOS: write the step and the device of a suspend or resume into RTC registers.
 
 The watchdog resets the RG34XXSP after a resume and the kernel log is lost.
 For finding the cause only: to be removed when it is found.
---- a/drivers/soc/sunxi/qing_pm_crumbs.c
+--- a/drivers/soc/sunxi/Makefile
++++ b/drivers/soc/sunxi/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_SUNXI_MBUS) +=	sunxi_mbus.o
+ obj-$(CONFIG_SUNXI_SRAM) +=	sunxi_sram.o
++obj-y +=	qing_pm_crumbs.o
+--- /dev/null
 +++ b/drivers/soc/sunxi/qing_pm_crumbs.c
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,158 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * QingOS: say where a system suspend or resume stopped, also after a reset.
@@ -51,7 +58,7 @@ For finding the cause only: to be removed when it is found.
 +	"dpm_prepare", "dpm_suspend", "dpm_suspend_late", "dpm_suspend_noirq",
 +	"CPU_OFF", "syscore_suspend", "machine_suspend", "syscore_resume",
 +	"CPU_ON", "dpm_resume_noirq", "dpm_resume_early", "dpm_resume",
-+	"dpm_complete", "resume_console", "thaw_processes",
++	"dpm_complete", "console_resume_all", "thaw_processes",
 +};
 +
 +static void crumb_write(const char *name, bool running, u8 phase)
@@ -83,13 +90,30 @@ For finding the cause only: to be removed when it is found.
 +	int i = match_string(crumb_steps, ARRAY_SIZE(crumb_steps), action);
 +
 +	crumb_step = i < 0 ? 0 : i;
++	/* A new suspend: an oops of an earlier one must not be taken for one of this. */
++	if (start && !strcmp(action, "suspend_enter")) {
++		writel(0, crumb_regs + CRUMB_LR);
++		writel(0, crumb_regs + CRUMB_PC);
++	}
 +	crumb_write(action, start, 0);
++}
++
++/* Who has the callback: bus, driver, class, type, power domain. The step already says the phase. */
++static u8 crumb_owner(const char *info)
++{
++	static const char * const phases[] = { "noirq ", "early ", "late ", "completing ", "legacy " };
++	int i;
++
++	if (!info)
++		return '?';
++	for (i = 0; i < ARRAY_SIZE(phases); i++)
++		info += str_has_prefix(info, phases[i]);
++	return *info ?: '?';
 +}
 +
 +static void crumb_device_start(void *data, struct device *dev, const char *pm_ops, int event)
 +{
-+	/* The first letter says who has the callback: bus, driver, class, type, power domain. */
-+	crumb_write(dev_name(dev), true, pm_ops && *pm_ops ? *pm_ops : '?');
++	crumb_write(dev_name(dev), true, crumb_owner(pm_ops));
 +}
 +
 +static void crumb_device_end(void *data, struct device *dev, int error)

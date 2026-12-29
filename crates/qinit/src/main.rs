@@ -394,6 +394,12 @@ fn watchdog() {
     // SAFETY: 参数是一个 int 的地址。
     if unsafe { libc::ioctl(f.as_raw_fd(), WDIOC_SETTIMEOUT as _, &mut secs) } < 0 {
         say(&format!("cannot set the watchdog timeout: {}, using the driver default", std::io::Error::last_os_error()));
+        // WDIOC_GETTIMEOUT：_IOR('W', 7, int)。H700 的看门狗最多 16 秒，不接受 30：要照实际的数喂。
+        const WDIOC_GETTIMEOUT: libc::c_ulong = 0x8004_5707;
+        // SAFETY: 参数是一个 int 的地址。
+        if unsafe { libc::ioctl(f.as_raw_fd(), WDIOC_GETTIMEOUT as _, &mut secs) } < 0 || secs <= 0 {
+            secs = 3;
+        }
     }
     let name = fs::read_to_string("/sys/class/watchdog/watchdog0/identity").unwrap_or_default();
     say(&format!("watchdog {path} ({}): restarts the device after {secs} s without a feed", name.trim()));
@@ -403,8 +409,9 @@ fn watchdog() {
         .split_whitespace()
         .find_map(|kv| kv.strip_prefix("qing.watchdog_stop=").and_then(|v| v.parse::<u64>().ok()));
     let t0 = Instant::now();
-    // 超时的三分之一喂一次。写什么都算喂；不写 'V'，qinit 没了就是真没了，要重启。
-    let every = Duration::from_secs((secs.max(3) / 3) as u64);
+    // 超时的三分之一喂一次，最多隔两秒。写什么都算喂；不写 'V'，qinit 没了就是真没了，要重启。
+    // 最多两秒是为了休眠：H700 醒来时看门狗从头数 16 秒，睡着时这里的计时停着。隔十秒的话，内核恢复硬件只剩六秒，慢一点就被重启。
+    let every = Duration::from_secs((secs.max(3) / 3).min(2) as u64);
     loop {
         if STARVE.load(Ordering::SeqCst) {
             say(&format!("watchdog feed stopped, the hardware restarts in {secs} s"));

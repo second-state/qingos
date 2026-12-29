@@ -57,7 +57,7 @@ pub fn kernel_line(r: &[u32; WORDS]) -> Option<String> {
     const STEPS: [&str; 19] = [
         "?", "suspend_enter", "sync_filesystems", "freeze_processes", "dpm_prepare", "dpm_suspend", "dpm_suspend_late",
         "dpm_suspend_noirq", "CPU_OFF", "syscore_suspend", "machine_suspend", "syscore_resume", "CPU_ON", "dpm_resume_noirq",
-        "dpm_resume_early", "dpm_resume", "dpm_complete", "resume_console", "thaw_processes",
+        "dpm_resume_early", "dpm_resume", "dpm_complete", "console_resume_all", "thaw_processes",
     ];
     let place = r[at(0x134)];
     if place >> 24 != 0x51 {

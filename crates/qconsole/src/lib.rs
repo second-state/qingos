@@ -704,6 +704,8 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 if let Err(e) = std::fs::write("/sys/power/pm_async", "0") {
                     eprintln!("[console] cannot turn off async suspend: {e}");
                 }
+                // 分段试时内核默认停 5 秒再回头，看门狗这时没停：缩到 1 秒。
+                let _ = std::fs::write("/sys/module/suspend/parameters/pm_test_delay", "1");
                 // 没开 PM_DEBUG 的内核没有这个文件：不试分段时不管。
                 if let Err(e) = std::fs::write("/sys/power/pm_test", &test) {
                     if test != "none" {

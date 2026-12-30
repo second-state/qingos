@@ -204,6 +204,7 @@ impl Pcm {
             bail!("not a capture device");
         }
         let frames = (buf.len() / self.channels as usize) as u64;
+        let mut retries = 0;
         loop {
             let mut x = Xferi {
                 result: 0,
@@ -217,11 +218,12 @@ impl Pcm {
                 "read",
             ) {
                 Ok(()) => return Ok(x.result as usize),
-                Err(e)
-                    if e.to_string().contains("Broken pipe")
-                        || e.to_string().contains("Input/output error") =>
-                {
-                    // 欠载（xrun）：准备好再来。
+                Err(e) if needs_prepare(&e) => {
+                    // 欠载（xrun）、休眠醒来：准备好再来。一直不行就报错，由调用处重开：有的录音端一读就错。
+                    retries += 1;
+                    if retries > 3 {
+                        return Err(e);
+                    }
                     ioctl(
                         self.file.as_raw_fd(),
                         IOCTL_PREPARE,
@@ -271,11 +273,8 @@ impl Pcm {
                 "write",
             ) {
                 Ok(()) => off += x.result as usize * self.channels as usize,
-                // 欠载（EPIPE）或者流停了（EIO，drain 之后会这样）：准备好再写。
-                Err(e)
-                    if e.to_string().contains("Broken pipe")
-                        || e.to_string().contains("Input/output error") =>
-                {
+                // 欠载、流停了、休眠醒来：准备好再写。
+                Err(e) if needs_prepare(&e) => {
                     retries += 1;
                     if retries > 3 {
                         return Err(e);
@@ -319,7 +318,7 @@ impl Pcm {
                 std::ptr::null_mut(),
                 "prepare",
             ) {
-                Err(e) if e.to_string().contains("resource busy") => {
+                Err(e) if errno(&e) == Some(libc::EBUSY) => {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 r => return r,
@@ -354,9 +353,19 @@ fn ioctl(fd: i32, req: libc::c_ulong, arg: *mut libc::c_void, what: &str) -> Res
     // SAFETY: req 和 arg 指向的结构体是配套的，由调用处保证。
     let r = unsafe { libc::ioctl(fd, req as _, arg) };
     if r < 0 {
-        return Err(anyhow!("ALSA {what}: {}", std::io::Error::last_os_error()));
+        // 留着 io::Error：认是哪种错要看编号。文字不行，设备上是 musl，和开发机的 glibc 写得不一样。
+        return Err(anyhow::Error::new(std::io::Error::last_os_error()).context(format!("ALSA {what}")));
     }
     Ok(())
+}
+
+fn errno(e: &anyhow::Error) -> Option<i32> {
+    e.downcast_ref::<std::io::Error>()?.raw_os_error()
+}
+
+/// 重新准备就能接着用的错：欠载（EPIPE）、流停了（EIO，drain 之后会这样）、整机睡过一次（ESTRPIPE）。
+fn needs_prepare(e: &anyhow::Error) -> bool {
+    matches!(errno(e), Some(libc::EPIPE | libc::EIO | libc::ESTRPIPE))
 }
 
 /// 找第一块能采集 / 能播放的声卡：读 /proc/asound/pcm。返回 (card, dev)。
@@ -617,5 +626,17 @@ mod mixer_tests {
         assert_eq!(parse_mixer("RX_HPH PWR Mode = LOHIFI"), Some(("RX_HPH PWR Mode", "LOHIFI")));
         assert_eq!(parse_mixer("HPHL Switch"), None);
         assert_eq!(parse_mixer("=1"), None);
+    }
+
+    /// 按编号认，不按文字：musl 写「I/O error」，glibc 写「Input/output error」。
+    #[test]
+    fn errors_that_a_prepare_repairs() {
+        let e = |n| anyhow::Error::new(std::io::Error::from_raw_os_error(n)).context("ALSA write");
+        for n in [libc::EPIPE, libc::EIO, libc::ESTRPIPE] {
+            assert!(needs_prepare(&e(n)), "{n}");
+        }
+        assert!(!needs_prepare(&e(libc::ENODEV)), "USB 声卡拔了：要重开");
+        assert!(!needs_prepare(&anyhow!("other")));
+        assert_eq!(errno(&e(libc::EBUSY)), Some(libc::EBUSY));
     }
 }

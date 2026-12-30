@@ -1167,6 +1167,11 @@ pub(crate) fn lid_sleep(v: &mut View) {
             return;
         }
         v.radio_off = true;
+        // 断开的这一会儿盖子又开了：不睡，不然开着盖黑屏。开盖的事由下一圈处理，网卡也在那时接回来。
+        if crate::LID_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+            eprintln!("[screen] lid opened before the suspend, staying awake");
+            return;
+        }
     }
     auto_save(v);
     // 设备一个一个睡、一个一个醒。内核默认几个设备同时恢复：rg34xxsp 上那样睡会整机重启，
@@ -10356,6 +10361,30 @@ col = [
         radio_tick(&mut v);
         radio_tick(&mut v);
         assert_eq!(*log.lock().unwrap(), [false, true], "开盖接上，只接一次");
+    }
+
+    /// 断开网卡的时候盖子又开了：不睡，开盖以后接回网卡。
+    #[test]
+    fn lid_opened_while_the_radio_goes_off_stays_awake() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = log.clone();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lid_sleep = true;
+        v.radio = Some(std::sync::Arc::new(move |on| {
+            l.lock().unwrap().push(on);
+            if !on {
+                crate::lid(false);
+            }
+            true
+        }));
+        set_lid(&mut v, true);
+        lid_sleep(&mut v);
+        assert!(v.radio_off && v.slept_at.is_none(), "没去睡");
+        let closed = crate::LID.lock().unwrap().take().unwrap();
+        set_lid(&mut v, closed);
+        radio_tick(&mut v);
+        assert_eq!(*log.lock().unwrap(), [false, true]);
     }
 
     /// 产品关了屏上的开关（docs/adr/0084 第 2、3 条）：关着时系统页上没有这一行，点也不问；

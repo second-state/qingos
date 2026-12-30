@@ -1149,9 +1149,11 @@ pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_
 pub(crate) const LID_SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// 该不该休眠：机型开了合盖休眠、盖子合了一会儿、不在关机、离上一次试也过了一会儿。
+/// 正在升级、正在装 app 时不睡：睡下就断网，写到一半停在那里。
 pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
     let waited = |t: Option<Instant>| t.is_none_or(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER);
-    v.lid_sleep && v.lid_closed && !matches!(v.sys, Sys::Off { .. }) && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER) && waited(v.slept_at)
+    let busy = matches!(v.sys, Sys::Off { .. }) || v.update.busy.is_some() || v.market.busy.is_some();
+    v.lid_sleep && v.lid_closed && !busy && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER) && waited(v.slept_at)
 }
 
 /// 休眠：先替游戏存一份（睡着睡着没电了，开机能接着玩），再往 /sys/power/state 写 mem。写的这一下要到醒了才回来。
@@ -1159,6 +1161,11 @@ pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
 /// 单调钟在睡着时不走，所以「盖子合久了关机」只算醒着的时间：睡了一夜不会一开盖就关机。
 pub(crate) fn lid_sleep(v: &mut View) {
     auto_save(v);
+    // 设备一个一个睡、一个一个醒。内核默认几个设备同时恢复：rg34xxsp 上那样睡会整机重启，
+    // 一个一个的在真机上睡了 127 次没有重启（12-30）。慢不了多少，恢复一共约 1.2 秒。
+    if let Err(e) = std::fs::write("/sys/power/pm_async", "0") {
+        eprintln!("[screen] cannot turn off async suspend: {e}");
+    }
     eprintln!("[screen] lid closed, suspending");
     let t = std::time::SystemTime::now();
     match std::fs::write("/sys/power/state", "mem") {
@@ -10295,6 +10302,9 @@ col = [
         v.lid_sleep = true;
         assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER - std::time::Duration::from_millis(1)), "刚合上");
         assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER));
+        v.update.busy = Some("x".into());
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER), "正在升级不睡");
+        v.update.busy = None;
         v.slept_at = Some(shut + LID_SLEEP_AFTER);
         assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER + std::time::Duration::from_secs(1)), "刚醒");
         assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER * 2), "醒了盖子还合着：再睡");

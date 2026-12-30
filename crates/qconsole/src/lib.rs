@@ -683,6 +683,8 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             // "test"：freezer、devices、platform、processors、core，走到这一段就回头，不真睡（/sys/power/pm_test）。
             // "unbind"：睡以前先拆下一个设备的驱动，看是不是它：{"bus":"sdio","driver":"rtw_8821cs","device":"mmc1:0001:1"}。拆了要重启才回来。
             // 设备一个一个来，不同时：重启以后才说得清停在哪一个（sleeplog.rs 的 kernel_line）。
+            // "async":true 照内核默认的同时来：对照是不是它引起重启。这时记下的设备名不可信，步骤可信。
+            let together = body["async"].as_bool().unwrap_or(false);
             let test = body["test"].as_str().unwrap_or("none").to_string();
             if !["none", "freezer", "devices", "platform", "processors", "core"].contains(&test.as_str()) {
                 return Response::json(json!({"ok":false,"error":"test 不认得"})).status(400).write(&mut sock).await;
@@ -701,8 +703,8 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                         Err(e) => return eprintln!("[console] cannot write {device} to {path}: {e}"),
                     }
                 }
-                if let Err(e) = std::fs::write("/sys/power/pm_async", "0") {
-                    eprintln!("[console] cannot turn off async suspend: {e}");
+                if let Err(e) = std::fs::write("/sys/power/pm_async", if together { "1" } else { "0" }) {
+                    eprintln!("[console] cannot set async suspend: {e}");
                 }
                 // 分段试时内核默认停 5 秒再回头，看门狗这时没停：缩到 1 秒。
                 let _ = std::fs::write("/sys/module/suspend/parameters/pm_test_delay", "1");
@@ -721,7 +723,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                             return;
                         }
                     }
-                    eprintln!("[console] suspend {n}/{times}: writing mem (test {test})");
+                    eprintln!("[console] suspend {n}/{times}: writing mem (test {test}, async {together})");
                     save_log_now();
                     let t = std::time::SystemTime::now();
                     match std::fs::write("/sys/power/state", "mem") {

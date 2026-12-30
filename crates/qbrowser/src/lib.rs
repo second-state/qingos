@@ -111,7 +111,7 @@ const MIN_WAIT_MS: f64 = 30.0;
 
 // 页能用多少。引擎的默认值是给桌面定的，比这个进程的内存上限（192 MB，运行时用 cgroup 设）还大。
 // 登录页很小：这些数给它留了几十倍的余量，加起来在进程的上限以内。引擎的数是估的，进程实际用的会多一些，多出来的靠 cgroup 兜住。
-/// 页的脚本的堆。Gloria 量过的登录页用 5 到 100 MB。
+/// 页的脚本的堆。量过的 25 个登录页里 22 个放得下（12-30）；知乎、discourse、中科大要 128 到 208 MB，放不下。
 const HEAP: usize = 96 << 20;
 /// 页的排版。Gloria 72ea5fb 起一个元素约 1.8 KB，这个数放得下一万多个元素，登录页小得多。
 /// 堆也随元素一起涨：设成 48 MB 时，页一次加五万个元素会先撞上进程的上限，引擎来不及停。
@@ -126,6 +126,9 @@ const WORKER_TASK: u64 = 500_000_000;
 const CANVAS: usize = 16 << 20;
 const MESSAGES: usize = 4 << 20;
 const BLOBS: usize = 8 << 20;
+/// 图片：文件和解开的像素（引擎的默认是 256 MiB）。放不下的图不画，页照常用。
+/// 设备小，dragon 觉得 64 MB 偏大（12-30）。量过 25 个存下的登录页：32 MB 时三页有图不画，页都照常用。
+const IMAGES: usize = 32 << 20;
 /// 最多几个 iframe。
 const FRAMES: usize = 8;
 /// 页用 `pushState` 存的东西（引擎的默认是 32 MiB）。登录页用不到几 KiB。
@@ -171,6 +174,7 @@ impl Browser {
         page.set_worker_limit(WORKERS);
         page.set_worker_budget(WORKER_SLICE, WORKER_TASK);
         page.set_canvas_limit(CANVAS);
+        page.set_image_limit(IMAGES);
         page.set_message_limit(MESSAGES);
         page.set_blob_limit(BLOBS);
         page.set_frame_limit(FRAMES);
@@ -243,6 +247,7 @@ impl Browser {
                 PageEvent::NavigationCommitted { status, .. } => self.status = status,
                 PageEvent::LoadFinished { url } => self.out.borrow_mut().push(Out::Loaded { url, status: self.status }),
                 PageEvent::LoadFailed { url, .. } => self.out.borrow_mut().push(Out::Loaded { url, status: 0 }),
+                // 图片放不下是另一个事件（`ImageOutOfMemory`）：页还能用，不停它。
                 PageEvent::OutOfMemory { .. } => self.full = true,
                 _ => {}
             }

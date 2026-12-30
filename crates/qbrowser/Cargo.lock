@@ -233,7 +233,7 @@ dependencies = [
 [[package]]
 name = "gloria"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
+source = "git+https://github.com/second-state/gloria?branch=main#99b1280de4937cf2c217f88e64e92ccf2afd5380"
 dependencies = [
  "cssparser",
  "encoding_rs",
@@ -250,12 +250,12 @@ dependencies = [
 [[package]]
 name = "gloria-js"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
+source = "git+https://github.com/second-state/gloria?branch=main#99b1280de4937cf2c217f88e64e92ccf2afd5380"
 
 [[package]]
 name = "gloria-locale-data"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
+source = "git+https://github.com/second-state/gloria?branch=main#99b1280de4937cf2c217f88e64e92ccf2afd5380"
 dependencies = [
  "gloria-js",
 ]
@@ -263,7 +263,7 @@ dependencies = [
 [[package]]
 name = "gloria-ref"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
+source = "git+https://github.com/second-state/gloria?branch=main#99b1280de4937cf2c217f88e64e92ccf2afd5380"
 dependencies = [
  "cosmic-text",
  "gloria",
@@ -277,7 +277,7 @@ dependencies = [
 [[package]]
 name = "gloria-tzif"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
+source = "git+https://github.com/second-state/gloria?branch=main#99b1280de4937cf2c217f88e64e92ccf2afd5380"
 dependencies = [
  "gloria-js",
 ]
@@ -1024,15 +1024,3 @@ dependencies = [
  "zune-core",
  "zune-inflate",
 ]
-
-[[patch.unused]]
-name = "qapp"
-version = "0.3.0"
-
-[[patch.unused]]
-name = "qfull"
-version = "0.3.0"
-
-[[patch.unused]]
-name = "qtypes"
-version = "0.3.0"

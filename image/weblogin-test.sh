@@ -11,8 +11,8 @@
 #   image/weblogin-test.sh [gbk]          # 约两分钟。写 gbk：登录页用 GBK 编码发
 #   image/weblogin-test.sh heap           # 登录页换成一张只要内存的页（脚本的对象）：验引擎的堆上限
 #   image/weblogin-test.sh dom            # 同上，往页里加元素：验引擎的排版上限
-#   image/weblogin-test.sh img            # 同上，一直加大图片：验进程的内存上限（cgroup）
-# 上面三种验的是：浏览器进程停了，屏上说了，系统照常。
+# 上面两种验的是：浏览器进程停了，屏上说了，系统照常。
+#   image/weblogin-test.sh img            # 登录页换成一张要很多大图片的页：放不下的不画，浏览器进程还在
 #   image/weblogin-test.sh drag           # 登录页换成一张要用手指拖的页：拖滑块、滚页，走 QEMU 的触摸设备
 # Long Mini 的机型和屏（480×320，riscv64）：
 #   MACHINE=longmini PRODUCT=<产品的目录> ARCH=riscv64 image/docker/build.sh   # 机型的配置不联网，要产品配置写 [net] dhcp = true
@@ -102,15 +102,21 @@ WANT="/welcome /login /style.css /portal.js"
 case "${1:-}" in heap|dom|img|drag) WANT="/welcome /login" ;; esac
 check "网关发了过渡页，页照 meta refresh 跳到登录页（正常的那张连同样式表、脚本）" sh -c "for f in $WANT; do for _ in \$(seq 30); do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
 
-if [ "${1:-}" = heap ] || [ "${1:-}" = dom ] || [ "${1:-}" = img ]; then
+if [ "${1:-}" = img ]; then
+  echo "== 三、页一直加大图片"
+  check "20 张图片都有了结果，页还在跑" gw_wait "GET /alive" 90
+  check "引擎说了有图片放不下" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'image limit of the page'"
+  check "浏览器进程没停" sh -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'the browser process exited'"
+  printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
+  if [ -z "$fail" ]; then echo "== 图片放不下的页还在，过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${GW}、${SHOTS}/"; exit 1; fi
+  exit 0
+fi
+
+if [ "${1:-}" = heap ] || [ "${1:-}" = dom ]; then
   echo "== 三、页一直要内存"
   check "浏览器进程隔离着（内存上限设上了）" wait_for "the browser process started.*isolated)" 5
   check "浏览器进程停了" wait_for "the browser process exited" 120
-  if [ "$1" != img ]; then
-    check "是引擎停的：到了它的上限" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'this page uses too much memory'"
-  else
-    check "是内核停的：进程到了内存上限" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -qi 'out of memory\|oom-kill\|Killed process'"
-  fi
+  check "是引擎停的：到了它的上限" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'this page uses too much memory'"
   sleep 2; shot 2-stopped
   check "系统照常：控制台还答话，屏还画得出" sh -c "test -s '$SHOTS/2-stopped.png' && python3 -I image/png-find.py '$SHOTS/2-stopped.png' d70015 1 >/dev/null; curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'X-Qing-Code: $CODE' $CON/api/screen | grep -q 200"
   check "运行时没有重启" sh -c "test \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -ac 'password [0-9]\{6\}') -le 2"

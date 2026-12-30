@@ -97,9 +97,9 @@ code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "手动加一台附近的掌机" api nearby "{\"addr\":\"10.0.2.2:$PEER_PORT\"}"
 
 echo "== 拿的这头"
-# 家上十字键第一下选中第一格，往上绕到「设置」，再往上是「集市」。进了集市选中框在第一格，往左是「附近」。
+# 家上十字键第一下选中第一格，往上绕到「设置」，再往上是「集市」。进了集市选中框在第一格，往左是「网站」（ADR 0081），再往左是「附近」。
 key down up up x; sleep 3
-key left x
+key left left x
 check "开了「附近」：分享服务起来了" wait_for "\[nearby\] nearby handhelds can install from port 7350" 10
 check "收下了假掌机更新的列表" wait_for "\[nearby\] accepted the market list of 10.0.2.2:$PEER_PORT, seq 2" 20
 sleep 2; shot 1-nearby
@@ -158,7 +158,7 @@ check "回家以后拿不到" bash -c "[ \"\$(curl -s -m 5 -o /dev/null -w '%{ht
 rm -rf "$T"
 shot 4-home
 # 屏没卡住（关「附近」时屏拿着自己的锁）：再开一次，端口又开了。
-key z z z; key down up up x; sleep 3; key left x
+key z z z; key down up up x; sleep 3; key left left x
 check "再开「附近」：屏还在动，端口又开了" bash -c "[ \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -c '\[nearby\] nearby handhelds can install from port 7350') -ge 2 ]"
 key z z; sleep 1
 

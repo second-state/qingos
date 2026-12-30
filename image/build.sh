@@ -128,6 +128,9 @@ PKGS="-p qinit -p qaudio"
 # 感知进程（ADR 0066）：配置写了 [sense] 才带 qsense。
 SENSE=$(python3 -c 'import sys, tomllib; print("sense" in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED")
 [ "$SENSE" = True ] && PKGS="$PKGS -p qsense"
+# 蓝牙进程（ADR 0081）：配置写了 [bluetooth] 才带 qbt。假的控制器 bt-fake 只放测试盘，给 image/bt-test.sh。
+BT=$(python3 -c 'import sys, tomllib; print("bluetooth" in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED")
+[ "$BT" = True ] && PKGS="$PKGS -p qbt -p bt-fake"
 # 浏览器进程（ADR 0079）：配置写了 [browser] 才带 qbrowser。它自己一个工作区，下面单独编。
 BROWSER=$(python3 -c 'import sys, tomllib; print("browser" in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED")
 
@@ -276,6 +279,7 @@ while read -r a VP_DIR EXT; do
 done <<< "$VP_LIST"
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
 [ "$SENSE" = True ] && cp "$TDIR/$TARGET/release/qsense" "$ROOT/bin/qsense"
+[ "$BT" = True ] && cp "$TDIR/$TARGET/release/qbt" "$ROOT/bin/qbt" && mkdir -p image/out/test && cp "$TDIR/$TARGET/release/bt-fake" image/out/test/bt-fake
 [ "$BROWSER" = True ] && cp "$TDIR/$TARGET/release/qbrowser" "$ROOT/bin/qbrowser"
 if [ "$MOTION" = true ]; then
   cp "$TDIR/$TARGET/release/qmotion" "$ROOT/bin/qmotion"

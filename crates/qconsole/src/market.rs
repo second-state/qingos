@@ -160,14 +160,7 @@ impl Market {
     /// 和 `install` 一样，`peer` 有的话包从附近的掌机拿（ADR 0043 第 6 条）。
     /// 列表、权限、sha256 都对着自己收下的列表查，和从集市下的一样。
     pub async fn install_from(&self, name: &str, via: &str, peer: Option<std::net::SocketAddr>, step: &(dyn Fn(Step) + Send + Sync)) -> Result<Installed> {
-        let list = self.disk.list().context("there is no market list yet")?;
-        let e = list.app(name).with_context(|| format!("the market list does not have {name}"))?.clone();
-        if let Some(why) = self.blocked(&e) {
-            bail!("{}", why.text(false));
-        }
-        if list.stop(name).is_some() {
-            bail!("{name} is on the stop list");
-        }
+        let e = self.installable(name)?;
         step(Step::Download);
         if e.size > MAX_PACKAGE {
             bail!("the package is too large: {} bytes", e.size);
@@ -176,6 +169,31 @@ impl Market {
             Some(at) => crate::nearby::fetch(at, &format!("pkg/{name}"), MAX_PACKAGE).await?,
             None => self.get(&e.package, MAX_PACKAGE).await?,
         };
+        self.put(&e, via, bytes, step).await
+    }
+
+    /// 包的字节已经在手上（网页经蓝牙传来的，ADR 0040）：和集市下的一样对着自己收下的列表验、编、装。
+    pub async fn install_bytes(&self, name: &str, via: &str, bytes: Vec<u8>, step: &(dyn Fn(Step) + Send + Sync)) -> Result<Installed> {
+        let e = self.installable(name)?;
+        self.put(&e, via, bytes, step).await
+    }
+
+    /// 列表里的这一项，能装的话。
+    pub fn installable(&self, name: &str) -> Result<Entry> {
+        let list = self.disk.list().context("there is no market list yet")?;
+        let e = list.app(name).with_context(|| format!("the market list does not have {name}"))?.clone();
+        if let Some(why) = self.blocked(&e) {
+            bail!("{}", why.text(false));
+        }
+        if list.stop(name).is_some() {
+            bail!("{name} is on the stop list");
+        }
+        Ok(e)
+    }
+
+    /// 包的字节到了：验 sha256、对清单、编、装。
+    async fn put(&self, e: &Entry, via: &str, bytes: Vec<u8>, step: &(dyn Fn(Step) + Send + Sync)) -> Result<Installed> {
+        let name = e.name.as_str();
         step(Step::Check);
         let got = crate::ota::hex(&Sha256::digest(&bytes));
         if got != e.sha256.to_lowercase() {
@@ -183,7 +201,7 @@ impl Market {
         }
         let staged = qcore::apps::stage_tgz(&self.dirs, &bytes)?;
         let id = staged.id.clone();
-        let r = self.check_and_build(&e, Path::new(&staged.path), step).await;
+        let r = self.check_and_build(e, Path::new(&staged.path), step).await;
         if let Err(err) = r {
             qcore::apps::discard(&self.dirs, &id);
             return Err(err);

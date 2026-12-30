@@ -253,6 +253,10 @@ pub enum Act {
     Market(Option<market::MarketPage>),
     /// 集市里点了「安装」「更新」：要权限的先问。
     MarketGet(String),
+    /// 「网站」那一栏上，网页传来的要权限的 app：装（true）或不装（ADR 0081）。
+    SiteAnswer(bool),
+    /// 系统页的蓝牙开关（ADR 0081）。存进设置。
+    Bluetooth(bool),
     /// 进项目页的一页；None 是回家（ADR 0063 第 6 条）。
     Projects(Option<projects::ProjectPage>),
     /// 项目页上的「新建」：从产品 agent 包的模板起。
@@ -995,10 +999,17 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             if matches!(p, None | Some(market::MarketPage::List { .. }) | Some(market::MarketPage::Nearby { .. })) {
                 v.market.from_peer = None;
             }
-            v.focus = market::focus_for(p.as_ref());
+            v.focus = market::focus_for(v, p.as_ref());
             v.market_page = p;
         }
         Act::MarketGet(name) => market::get(v, &name),
+        Act::SiteAnswer(yes) => market::answer(v, yes),
+        Act::Bluetooth(on) => {
+            if let Some(Err(e)) = store.map(|s| s.set_switch(qcore::config::SETTING_BLUETOOTH, on)) {
+                eprintln!("[screen] cannot save the Bluetooth switch: {e:#}");
+            }
+            v.market.bt_on = on;
+        }
         Act::Projects(p) => projects::go(v, p),
         Act::ProjectNew => {
             v.projects.note.clear();
@@ -1017,7 +1028,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.market.note.clear();
             v.market.from_peer = Some(peer);
             v.market_page = Some(market::MarketPage::Detail(name));
-            v.focus = market::focus_for(v.market_page.as_ref());
+            v.focus = market::focus_for(v, v.market_page.as_ref());
         }
         // 有常开 app 的设备不换前台（ADR 0065）：「去看看」和「接着玩」一样，只收起这一层。
         Act::CallGo if v.always.is_some() => {
@@ -1250,17 +1261,18 @@ pub(crate) fn page_step(v: &mut View, next: bool, actions: &[(u32, Act)]) -> Opt
     actions.iter().find(|(_, a)| later(a) == Some(next)).map(|(_, a)| a.clone())
 }
 
-/// 集市顶上三栏换一栏（L1 往左、R1 往右，到头不绕）。不在三栏上给 None。
+/// 集市顶上几栏换一栏（L1 往左、R1 往右，到头不绕）。不在这几栏上给 None。
 fn market_tab(v: &View, next: bool) -> Option<Act> {
     use market::MarketPage as M;
-    let tabs = [M::List { installed: false, top: 0 }, M::List { installed: true, top: 0 }, M::Nearby { top: 0 }];
+    let tabs = market::tab_pages(v);
     let at: usize = match v.market_page.as_ref()? {
         M::List { installed: false, .. } => 0,
         M::List { installed: true, .. } => 1,
         M::Nearby { .. } => 2,
+        M::Site => 3,
         _ => return None,
     };
-    let to = if next { (at + 1).min(2) } else { at.saturating_sub(1) };
+    let to = if next { (at + 1).min(tabs.len() - 1) } else { at.saturating_sub(1) };
     (to != at).then(|| Act::Market(Some(tabs[to].clone())))
 }
 
@@ -2961,7 +2973,7 @@ pub(crate) const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_
 /// 背光的数和眼睛看到的亮度不成正比：七成、四成在板子上都看不出暗（dragon 2026-11-02 看过定的）。
 /// 要人的卡、在说话、系统画面、有人走近，都全亮。`quiet_now` 是现在在不在免打扰时段。
 pub(crate) fn dim(v: &mut View, quiet_now: bool) {
-    let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
+    let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty() || v.market.site.ask.is_some();
     let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
     // 正在连 Wi‑Fi：人在等结果，可能正照着屏上的话去动手机。
     let talking = talking || v.wifi.busy.is_some();
@@ -2971,7 +2983,8 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
     v.day_dim = !v.night && calm && v.near_until.is_none() && idle > v.dim_after;
     // 插着充电线不息屏：不耗电池，摆在桌上当钟的还看得见。
-    let off = calm && !v.charging && v.near_until.is_none() && v.off_after.is_some_and(|d| idle > d);
+    // 网页给对了六位数在传，也不息：传一个大包要几分钟，人不碰掌机（ADR 0081）。
+    let off = calm && !v.charging && !v.market.site.opened && v.near_until.is_none() && v.off_after.is_some_and(|d| idle > d);
     if off != v.screen_off {
         eprintln!("[screen] screen {}", if off { "off, nobody used it" } else { "on" });
     }
@@ -4315,6 +4328,10 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 let what = if c.on { pick(format!("{} · 口令 {}", c.url, c.code), format!("{} · code {}", c.url, c.code)) } else { tr("关着。打开后，同一个网里的手机、电脑凭口令能管这台设备").into() };
                 rows.push(list_row(El::text(tr("控制台"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(what)), vec![toggle(b.id(Act::Console(!c.on)), c.on)]));
             }
+            // 蓝牙（ADR 0081）：配置写了 [bluetooth] 才画。默认关；开着也只在集市的「网站」那一栏开着时才开电、广播。
+            if v.market.bt {
+                rows.push(list_row(El::text(tr("蓝牙"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(tr("从网站装 app 时用").into())), vec![toggle(b.id(Act::Bluetooth(!v.market.bt_on)), v.market.bt_on)]));
+            }
             // 静音是不念字：没有麦克风的机型不说话，不画。
             if v.mic {
                 rows.push(list_row(
@@ -5047,7 +5064,7 @@ fn off_screen(v: &View, reboot: bool) -> El {
         let (title, hint) = if reboot { ("正在重启", "数据写好了。") } else { ("已关机", "长按电源键开机。") };
         let col = vec![
             El::vfill(),
-            El::row(vec![El::fill(), mark(240.0, black), El::fill()]),
+            El::row(vec![El::fill(), mark_on(240.0, black, Color::rgb(255, 255, 255)), El::fill()]),
             El::Space(0.0, 6.0),
             El::text("QingOS", TextStyle::new(fs_px(48.0), black).mono().weight(600).leading(1.0).tracking(0.1)).center(),
             El::Space(0.0, 30.0),
@@ -6068,6 +6085,71 @@ mod tests {
         assert!(!acts(&v).iter().any(|a| a.starts_with("MarketGet")), "同名的装不了：没有「安装」");
         market::back(&mut v);
         assert_eq!(v.market_page, Some(market::MarketPage::Nearby { top: 0 }));
+    }
+
+    /// 集市的「网站」一栏（ADR 0081）：有蓝牙才有这一栏；设置里开了蓝牙、看着这一栏才叫运行时广播；
+    /// 网页传来要权限的，选中框跳到「安装」上，B 是不装；回家就关。
+    #[test]
+    fn site_tab_opens_bluetooth_only_while_shown() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("en");
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = sent.clone();
+        v.market_req = Arc::new(move |r| s2.lock().unwrap().push(r));
+        v.market.on = true;
+        let take = || std::mem::take(&mut *sent.lock().unwrap());
+        assert_eq!(market::tab_pages(&v).len(), 3, "没有蓝牙：三栏");
+        v.market.bt = true;
+        assert_eq!(market::tab_pages(&v).len(), 4, "有蓝牙：多一栏「网站」");
+        act(&mut v, Act::Market(Some(market::MarketPage::Site)), &bus, None);
+        market::sync_site(&mut v);
+        assert_eq!(take(), [market::MarketReq::Refresh], "进集市拉一次列表；设置里没开蓝牙：不广播");
+        let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
+        assert_eq!(acts.len(), 4, "只有四栏的按钮：{acts:?}");
+        act(&mut v, Act::Bluetooth(true), &bus, None);
+        market::sync_site(&mut v);
+        market::sync_site(&mut v);
+        assert_eq!(take(), [market::MarketReq::Site(true)], "开了蓝牙、看着这一栏：只发一次");
+        v.market.site.code = "123456".into();
+        v.market.site.ask = Some("sky".into());
+        v.focus = Some(0);
+        market::sync_site(&mut v);
+        assert_eq!(v.focus, Some(4), "要权限：选中框到「安装」上");
+        let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
+        assert_eq!(acts[4..], ["SiteAnswer(true)", "SiteAnswer(false)"], "{acts:?}");
+        // 息屏（ADR 0091）：在问、在传时不息；没人连着就息，息了关蓝牙，点亮重新开。
+        v.sys = Sys::None;
+        v.off_after = Some(std::time::Duration::from_secs(300));
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        v.touched = ago(1000);
+        dim(&mut v, false);
+        assert!(!v.screen_off, "在问装不装：不息屏");
+        market::back(&mut v);
+        assert_eq!(take(), [market::MarketReq::SiteAnswer(false)], "B 是不装");
+        v.market.site.opened = true;
+        dim(&mut v, false);
+        assert!(!v.screen_off, "网页在传：不息屏");
+        v.market.site.opened = false;
+        dim(&mut v, false);
+        assert!(v.screen_off);
+        market::sync_site(&mut v);
+        assert_eq!(take(), [market::MarketReq::Site(false)], "息了屏：关蓝牙");
+        assert!(v.market.site.code.is_empty());
+        screen_on(&mut v);
+        market::sync_site(&mut v);
+        assert_eq!(take(), [market::MarketReq::Site(true)], "点亮：重新开");
+        v.market.site.code = "654321".into();
+        assert_eq!(v.market_page, Some(market::MarketPage::Site), "还在这一栏");
+        v.market.site.note = "did not install".into();
+        market::back(&mut v);
+        market::sync_site(&mut v);
+        assert_eq!(v.market_page, None, "再 B 回家");
+        assert_eq!(take(), [market::MarketReq::Site(false)], "回家：关蓝牙");
+        assert!(v.market.site.code.is_empty() && v.market.site.ask.is_none(), "六位数清掉了");
+        assert_eq!(v.market.site.note, "did not install", "为什么没装成留着");
     }
 
     #[test]

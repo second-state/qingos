@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>QingOS</title>
 <!-- 标签页的图标：QingOS 的标记，垫一块深色的底（标记只在深色上看得清）。和左上角的是同一个。 -->
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3CradialGradient id='h'%3E%3Cstop offset='0' stop-color='%23000'/%3E%3Cstop offset='.46' stop-color='%23000'/%3E%3Cstop offset='.52' stop-color='%23fff'/%3E%3Cstop offset='.62' stop-color='%23fff' stop-opacity='.9'/%3E%3Cstop offset='.68' stop-color='%23fff' stop-opacity='.31'/%3E%3Cstop offset='.78' stop-color='%23fff' stop-opacity='.16'/%3E%3Cstop offset='1' stop-color='%23fff' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='24' fill='%2312201D'/%3E%3Ccircle cx='50' cy='50' r='50' fill='url(%23h)'/%3E%3Cg fill='%23fff'%3E%3Ccircle cx='60.04' cy='60.04' r='4'/%3E%3Cpolygon points='66.84,61.16 70.52,63.16 73.88,69.96 80.4,79.72 79.72,80.4 69.96,73.88 63.16,70.52 61.16,66.84'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%2312201D'/%3E%3Cg transform='translate(50 50) scale(1.16) translate(-52 -52)'%3E%3Ccircle cx='50' cy='50' r='27.6' fill='none' stroke='%23fff' stroke-width='6.6'/%3E%3Cg transform='translate(58.471 58.471) rotate(-45) scale(5.512)' fill='%23fff'%3E%3Ccircle r='1'/%3E%3Cpath d='M0,1.22 C.62,1.22 1.02,1.56 1.02,2.12 C1.02,2.8 .93,3.5 .82,4.17 C.72,4.78 .5,5.1 .18,5.1 L-.18,5.1 C-.5,5.1 -.72,4.78 -.82,4.17 C-.93,3.5 -1.02,2.8 -1.02,2.12 C-1.02,1.56 -.62,1.22 0,1.22 Z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
 <style>
 /* 控制台的页。没有框架、不取外面的文件：字体用系统的，图标是页里的 SVG。
    左边一栏是深墨绿，内容在暖白上，主色是青。暗色跟着系统。 */
@@ -307,9 +307,9 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
   <div class="box">
     <!-- QingOS 的标记，和左上角的同一个，放大。 -->
     <svg class="logo big" viewBox="0 0 100 100" role="img" aria-label="QingOS">
-      <defs><radialGradient id="pairHole"><stop offset="0" stop-color="#000"/><stop offset=".46" stop-color="#000"/><stop offset=".52" stop-color="#fff"/><stop offset=".62" stop-color="#fff" stop-opacity=".9"/><stop offset=".68" stop-color="#fff" stop-opacity=".31"/><stop offset=".78" stop-color="#fff" stop-opacity=".16"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>
+      <defs><radialGradient id="pairHole"><stop offset="0" stop-color="#000"/><stop offset=".475" stop-color="#000"/><stop offset=".505" stop-color="#fff"/><stop offset=".62" stop-color="#fff"/><stop offset=".655" stop-color="#fff" stop-opacity=".36"/><stop offset=".76" stop-color="#fff" stop-opacity=".15"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>
       <circle cx="50" cy="50" r="50" fill="url(#pairHole)"/>
-      <g fill="#fff"><circle cx="60.04" cy="60.04" r="4"/><polygon points="66.84,61.16 70.52,63.16 73.88,69.96 80.4,79.72 79.72,80.4 69.96,73.88 63.16,70.52 61.16,66.84"/></g>
+      <g transform="translate(58.471 58.471) rotate(-45) scale(5.2)" fill="#fff"><circle r="1"/><path d="M0,1.22 C.62,1.22 1.02,1.56 1.02,2.12 C1.02,2.8 .93,3.5 .82,4.17 C.72,4.78 .5,5.1 .18,5.1 L-.18,5.1 C-.5,5.1 -.72,4.78 -.82,4.17 C-.93,3.5 -1.02,2.8 -1.02,2.12 C-1.02,1.56 -.62,1.22 0,1.22 Z"/></g>
     </svg>
     <h1 data-t="pairTitle"></h1>
     <p data-t="pairHint"></p>
@@ -325,9 +325,9 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
     <div class="brand">
       <!-- QingOS 的标记：黑洞和一个被吸进去的人，合起来像 Q。和开机画面同一个（qui 的 kit::mark），比例照它。 -->
       <svg class="logo" viewBox="0 0 100 100" role="img" aria-label="QingOS">
-        <defs><radialGradient id="logoHole"><stop offset="0" stop-color="#000"/><stop offset=".46" stop-color="#000"/><stop offset=".52" stop-color="#fff"/><stop offset=".62" stop-color="#fff" stop-opacity=".9"/><stop offset=".68" stop-color="#fff" stop-opacity=".31"/><stop offset=".78" stop-color="#fff" stop-opacity=".16"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>
+        <defs><radialGradient id="logoHole"><stop offset="0" stop-color="#000"/><stop offset=".475" stop-color="#000"/><stop offset=".505" stop-color="#fff"/><stop offset=".62" stop-color="#fff"/><stop offset=".655" stop-color="#fff" stop-opacity=".36"/><stop offset=".76" stop-color="#fff" stop-opacity=".15"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>
         <circle cx="50" cy="50" r="50" fill="url(#logoHole)"/>
-        <g fill="#fff"><circle cx="60.04" cy="60.04" r="4"/><polygon points="66.84,61.16 70.52,63.16 73.88,69.96 80.4,79.72 79.72,80.4 69.96,73.88 63.16,70.52 61.16,66.84"/></g>
+        <g transform="translate(58.471 58.471) rotate(-45) scale(5.2)" fill="#fff"><circle r="1"/><path d="M0,1.22 C.62,1.22 1.02,1.56 1.02,2.12 C1.02,2.8 .93,3.5 .82,4.17 C.72,4.78 .5,5.1 .18,5.1 L-.18,5.1 C-.5,5.1 -.72,4.78 -.82,4.17 C-.93,3.5 -1.02,2.8 -1.02,2.12 C-1.02,1.56 -.62,1.22 0,1.22 Z"/></g>
       </svg>
       <div class="txt"><b>QingOS</b><small id="ringLabel"></small></div>
     </div>

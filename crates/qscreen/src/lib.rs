@@ -493,6 +493,8 @@ pub struct Ready {
     pub bright: u32,
     /// 合上盖子就休眠（`[screen] lid_sleep`）。
     pub lid_sleep: bool,
+    /// 休眠以前断开无线网卡（`false`，返回能不能去睡）、醒来接上（`true`）。None 是不管。
+    pub radio: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
@@ -955,6 +957,7 @@ impl Default for Ready {
             net_rest: None,
             bright: 100,
             lid_sleep: false,
+            radio: None,
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
@@ -1127,8 +1130,12 @@ pub(crate) struct View {
     pub lid_at: Option<Instant>,
     /// 合上盖子就休眠（`[screen] lid_sleep`）。
     pub lid_sleep: bool,
+    /// 休眠以前断开无线网卡（`false`，返回能不能去睡）、醒来接上（`true`）。None 是不管。
+    pub radio: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
     /// 上一次试着休眠是什么时候：醒了以后隔一会儿才再睡，等开盖的事件到。
     pub slept_at: Option<Instant>,
+    /// 无线网卡为休眠断开着：盖子打开才接上。
+    pub radio_off: bool,
     /// 菜单层换到了存档、读档那一页。
     pub slots: Option<view::SaveMode>,
     /// 菜单层上的一句话：存好了、读不了。
@@ -1354,7 +1361,9 @@ impl Default for View {
             lid_closed: false,
             lid_at: None,
             lid_sleep: false,
+            radio: None,
             slept_at: None,
+            radio_off: false,
             slots: None,
             menu_note: String::new(),
             lang: "zh".into(),
@@ -1506,6 +1515,7 @@ impl Face {
         v.off_after = r.off_after.filter(|_| !v.epaper);
         v.net_rest = r.net_rest;
         v.lid_sleep = r.lid_sleep;
+        v.radio = r.radio;
         if let Some((c, set)) = r.console {
             v.console = Some(c);
             v.console_set = set;
@@ -2069,6 +2079,7 @@ impl Face {
                             if view::lid_sleep_due(&v, Instant::now()) {
                                 view::lid_sleep(&mut v);
                             }
+                            view::radio_tick(&mut v);
                             // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。
                             view::market::sync_nearby(&mut v);
                             view::projects::sync_current(&v);

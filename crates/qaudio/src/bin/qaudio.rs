@@ -898,7 +898,7 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
                 );
                 return Ok(p);
             }
-            Err(e) => why.push(format!("{rate}×{ch}: {e}")),
+            Err(e) => why.push(format!("{rate}×{ch}: {e:#}")),
         }
     }
     anyhow::bail!("the sound card has no usable parameters: {}", why.join("; "))

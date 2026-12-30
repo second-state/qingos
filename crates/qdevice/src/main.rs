@@ -815,6 +815,17 @@ async fn main() -> Result<()> {
             bright: cfg.screen.bright,
             // 开机固件要带休眠（mem_sleep 里有 deep）。升级上来、固件还是老的机器先不睡，照旧合久了关机。
             lid_sleep: cfg.screen.lid_sleep && std::fs::read_to_string("/sys/power/mem_sleep").is_ok_and(|s| s.contains("deep")),
+            #[cfg(target_os = "linux")]
+            radio: Some(Arc::new(|on| {
+                if on {
+                    qnet::radio::on();
+                    true
+                } else {
+                    qnet::radio::off()
+                }
+            })),
+            #[cfg(not(target_os = "linux"))]
+            radio: None,
             uninstall: {
                 let apps = apps.clone();
                 Arc::new(move |name: &str| {

@@ -37,6 +37,8 @@ pub mod usbline;
 pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod wifi;
+#[cfg(target_os = "linux")]
+pub mod radio;
 #[cfg(not(target_os = "linux"))]
 pub mod mdns {
     pub fn start(_name: &str, _ip: std::net::Ipv4Addr) -> anyhow::Result<()> {
@@ -488,6 +490,12 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
         if BUSY.try_lock().is_err() {
             continue;
         }
+        // 休眠醒来，网卡刚接上（radio）：马上重连。
+        let back = radio::BACK.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if back {
+            wait = TICK;
+            next_try = std::time::Instant::now();
+        }
         // 链路本地地址（lease_secs 是 0）不算联上：DHCP 没拿到，接着试。
         let now_up = current().filter(|i| i.lease_secs > 0 && carrier(&i.ifname));
         if let Some(info) = now_up {
@@ -532,7 +540,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
             let name = current().map(|i| i.ifname).unwrap_or_default();
             eprintln!("[net] offline ({name}), connecting again in {} s", wait.as_secs());
             on(Change::Lost(name));
-            next_try = std::time::Instant::now() + if resting { Duration::ZERO } else { wait };
+            next_try = std::time::Instant::now() + if resting || back { Duration::ZERO } else { wait };
         }
         if resting {
             continue;

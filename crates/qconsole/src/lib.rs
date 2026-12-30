@@ -685,6 +685,9 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             // 设备一个一个来，不同时：重启以后才说得清停在哪一个（sleeplog.rs 的 kernel_line）。
             // "async":true 照内核默认的同时来：对照是不是它引起重启。这时记下的设备名不可信，步骤可信。
             let together = body["async"].as_bool().unwrap_or(false);
+            // "radio":true 和合盖休眠走一样的路：每次睡以前断开无线网卡，醒来接上，等 "awake" 秒（默认 2）再睡下一次。
+            let radio = body["radio"].as_bool().unwrap_or(false);
+            let awake = body["awake"].as_u64().unwrap_or(2).clamp(1, 600);
             let test = body["test"].as_str().unwrap_or("none").to_string();
             if !["none", "freezer", "devices", "platform", "processors", "core"].contains(&test.as_str()) {
                 return Response::json(json!({"ok":false,"error":"test 不认得"})).status(400).write(&mut sock).await;
@@ -715,6 +718,10 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     }
                 }
                 for n in 1..=times {
+                    #[cfg(target_os = "linux")]
+                    if radio && !qnet::radio::off() {
+                        return eprintln!("[console] suspend {n}/{times}: the wireless card is still there, stopping");
+                    }
                     if let Some(secs) = secs {
                         // 先清掉旧的闹钟再定新的：还有没到点的闹钟时直接写会报忙。
                         let _ = std::fs::write("/sys/class/rtc/rtc0/wakealarm", "0");
@@ -723,14 +730,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                             return;
                         }
                     }
-                    eprintln!("[console] suspend {n}/{times}: writing mem (test {test}, async {together})");
+                    eprintln!("[console] suspend {n}/{times}: writing mem (test {test}, async {together}, radio {radio})");
                     save_log_now();
                     let t = std::time::SystemTime::now();
                     match std::fs::write("/sys/power/state", "mem") {
                         Ok(()) => eprintln!("[console] woke up {n}/{times}: {:.0} s passed on the wall clock", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
                         Err(e) => eprintln!("[console] suspend failed {n}/{times}: {e}"),
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    #[cfg(target_os = "linux")]
+                    if radio {
+                        qnet::radio::on();
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(awake));
                 }
             });
             Response::json(json!({"ok":true,"states":states.trim()})).write(&mut sock).await

@@ -1171,6 +1171,14 @@ pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
 /// 开盖、按电源键会醒。醒了盖子还合着（电源键按醒的）：过 [`LID_SLEEP_AFTER`] 再睡。
 /// 单调钟在睡着时不走，所以「盖子合久了关机」只算醒着的时间：睡了一夜不会一开盖就关机。
 pub(crate) fn lid_sleep(v: &mut View) {
+    // 无线网卡不参与休眠：掌机醒来时偶尔卡死在恢复它的那一步（12-30 真机，qnet::radio）。断不开就不睡。
+    if let Some(radio) = v.radio.clone() {
+        if !radio(false) {
+            v.slept_at = Some(Instant::now());
+            return;
+        }
+        v.radio_off = true;
+    }
     auto_save(v);
     // 设备一个一个睡、一个一个醒。内核默认几个设备同时恢复：rg34xxsp 上那样睡会整机重启，
     // 一个一个的在真机上睡了 127 次没有重启（12-30）。慢不了多少，恢复一共约 1.2 秒。
@@ -1184,6 +1192,16 @@ pub(crate) fn lid_sleep(v: &mut View) {
         Err(e) => eprintln!("[screen] suspend failed: {e}"),
     }
     v.slept_at = Some(Instant::now());
+}
+
+/// 醒来、盖子开了：接上为休眠断开的无线网卡。盖子还合着（电源键按醒的）先不接，过几秒又要睡。
+pub(crate) fn radio_tick(v: &mut View) {
+    if v.radio_off && !v.lid_closed {
+        v.radio_off = false;
+        if let Some(radio) = v.radio.clone() {
+            radio(true);
+        }
+    }
 }
 
 /// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
@@ -10392,6 +10410,34 @@ col = [
         assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER * 2), "醒了盖子还合着：再睡");
         set_lid(&mut v, false);
         assert!(!lid_sleep_due(&v, t0 + std::time::Duration::from_secs(60)), "盖子开着");
+    }
+
+    /// 休眠以前断开无线网卡，盖子开了才接上；断不开就不睡，过 3 秒再试。
+    #[test]
+    fn lid_sleep_takes_the_radio_off_first() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = log.clone();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lid_sleep = true;
+        v.radio = Some(std::sync::Arc::new(move |on| {
+            l.lock().unwrap().push(on);
+            on
+        }));
+        set_lid(&mut v, true);
+        // 这里断不开（返回 false）：不往 /sys/power/state 写。
+        lid_sleep(&mut v);
+        assert!(!v.radio_off && v.slept_at.is_some());
+        assert!(!lid_sleep_due(&v, v.slept_at.unwrap()), "不马上再试");
+        radio_tick(&mut v);
+        assert_eq!(*log.lock().unwrap(), [false], "没断开，不用接");
+        v.radio_off = true;
+        radio_tick(&mut v);
+        assert_eq!(*log.lock().unwrap(), [false], "盖子还合着，先不接");
+        set_lid(&mut v, false);
+        radio_tick(&mut v);
+        radio_tick(&mut v);
+        assert_eq!(*log.lock().unwrap(), [false, true], "开盖接上，只接一次");
     }
 
     /// 产品关了屏上的开关（docs/adr/0084 第 2、3 条）：关着时系统页上没有这一行，点也不问；

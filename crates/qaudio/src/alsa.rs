@@ -359,13 +359,16 @@ fn ioctl(fd: i32, req: libc::c_ulong, arg: *mut libc::c_void, what: &str) -> Res
     Ok(())
 }
 
+/// Linux 的编号。macOS 的 libc 没有这一个，但这里在 Mac 上也要编得过。
+const ESTRPIPE: i32 = 86;
+
 fn errno(e: &anyhow::Error) -> Option<i32> {
     e.downcast_ref::<std::io::Error>()?.raw_os_error()
 }
 
 /// 重新准备就能接着用的错：欠载（EPIPE）、流停了（EIO，drain 之后会这样）、整机睡过一次（ESTRPIPE）。
 fn needs_prepare(e: &anyhow::Error) -> bool {
-    matches!(errno(e), Some(libc::EPIPE | libc::EIO | libc::ESTRPIPE))
+    matches!(errno(e), Some(libc::EPIPE | libc::EIO | ESTRPIPE))
 }
 
 /// 找第一块能采集 / 能播放的声卡：读 /proc/asound/pcm。返回 (card, dev)。
@@ -632,7 +635,7 @@ mod mixer_tests {
     #[test]
     fn errors_that_a_prepare_repairs() {
         let e = |n| anyhow::Error::new(std::io::Error::from_raw_os_error(n)).context("ALSA write");
-        for n in [libc::EPIPE, libc::EIO, libc::ESTRPIPE] {
+        for n in [libc::EPIPE, libc::EIO, ESTRPIPE] {
             assert!(needs_prepare(&e(n)), "{n}");
         }
         assert!(!needs_prepare(&e(libc::ENODEV)), "USB 声卡拔了：要重开");

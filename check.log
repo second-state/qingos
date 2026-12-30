@@ -1,0 +1,57 @@
+    Updating crates.io index
+   Compiling qcore v0.3.6 (/Users/runner/work/qingos/qingos/crates/qcore)
+    Checking qnet v0.3.6 (/Users/runner/work/qingos/qingos/crates/qnet)
+    Checking qbt v0.3.6 (/Users/runner/work/qingos/qingos/crates/qbt)
+    Checking qbody v0.3.6 (/Users/runner/work/qingos/qingos/crates/qbody)
+    Checking qui v0.3.6 (/Users/runner/work/qingos/qingos/crates/qui)
+    Checking qbootenv v0.3.6 (/Users/runner/work/qingos/qingos/crates/qbootenv)
+    Checking qaudio v0.3.6 (/Users/runner/work/qingos/qingos/crates/qaudio)
+    Checking agenda v0.3.6 (/Users/runner/work/qingos/qingos/apps/agenda)
+error[E0531]: cannot find unit struct, unit variant or constant `ESTRPIPE` in crate `libc`
+    --> crates/qaudio/src/alsa.rs:368:61
+     |
+ 368 |     matches!(errno(e), Some(libc::EPIPE | libc::EIO | libc::ESTRPIPE))
+     |                                                             ^^^^^^^^ not found in `libc`
+     |
+note: similarly named constant `ESPIPE` defined here
+    --> /Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.190/src/unix/bsd/apple/mod.rs:2540:1
+     |
+2540 | pub const ESPIPE: c_int = 29;
+     | ^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+     |
+ 368 -     matches!(errno(e), Some(libc::EPIPE | libc::EIO | libc::ESTRPIPE))
+ 368 +     matches!(errno(e), Some(libc::EPIPE | libc::EIO | libc::ESPIPE))
+     |
+
+    Checking bt-fake v0.3.6 (/Users/runner/work/qingos/qingos/crates/bt-fake)
+    Checking full-echo v0.3.6 (/Users/runner/work/qingos/qingos/crates/full-echo)
+    Checking probe-test v0.3.6 (/Users/runner/work/qingos/qingos/crates/probe-test)
+For more information about this error, try `rustc --explain E0531`.
+error: could not compile `qaudio` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+warning: unused dependency `qbt`
+  --> crates/bt-fake/Cargo.toml:10:1
+   |
+10 | qbt = { path = "../qbt" }
+   | ^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `qbt`
+warning: `bt-fake` (manifest) generated 1 warning
+warning: unused dependency `libc`
+  --> crates/qbt/Cargo.toml:18:1
+   |
+18 | libc = "0.2"
+   | ^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `libc`
+warning: unused dependency `serde_json`
+  --> crates/qbt/Cargo.toml:17:1
+   |
+17 | serde_json.workspace = true
+   | ^^^^^^^^^^
+   |
+help: consider removing the dependency on `serde_json`
+warning: `qbt` (manifest) generated 2 warnings

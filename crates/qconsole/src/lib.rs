@@ -719,7 +719,13 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 }
                 for n in 1..=times {
                     #[cfg(target_os = "linux")]
-                    if radio && !qnet::radio::off() {
+                    // 上一轮的网卡可能还没接好：等它，最多 20 秒。
+                    if radio && !(0..20).any(|n| {
+                        if n > 0 {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                        }
+                        qnet::radio::off()
+                    }) {
                         return eprintln!("[console] suspend {n}/{times}: the wireless card is still there, stopping");
                     }
                     if let Some(secs) = secs {

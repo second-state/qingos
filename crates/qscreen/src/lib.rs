@@ -414,8 +414,12 @@ const DARK_LOOK: u64 = 150;
 /// 替合盖传感器报一下（控制台 /api/lid）：画屏的线程下一圈取走。QEMU 里没有合盖开关，验收用它。
 static LID: Mutex<Option<bool>> = Mutex::new(None);
 
+/// 盖子的开关最后报的是「打开」。读输入的线程直接写，不经过 View 的锁：去睡的那一圈拿着锁，也要知道盖子又开了。
+pub(crate) static LID_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 当作合上（true）或打开（false）了盖子。开发者模式下控制台用它。
 pub fn lid(closed: bool) -> bool {
+    LID_OPEN.store(!closed, std::sync::atomic::Ordering::SeqCst);
     *LID.lock().unwrap() = Some(closed);
     true
 }

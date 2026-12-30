@@ -8,8 +8,9 @@
 没登录时先引到一张过渡页，它用 <meta http-equiv="refresh"> 跳到登录页（真的网关常这样）。
 每一格、按钮各有一种别处没有的底色：验收脚本在截图里找这几种颜色，算出该点哪里。
 写了 gbk：登录页用 GBK 编码发（国内的网关常这样）。
-写了 heap、dom、img：登录页换成一张只要内存的页，验浏览器进程会被停下。heap 造脚本的小对象（引擎的堆有上限），
-dom 往页里加元素（引擎的排版有上限），img 一直加大图片（解开的图片加起来多少引擎不算，靠进程的内存上限）。
+写了 heap、dom：登录页换成一张只要内存的页，验浏览器进程会被停下。heap 造脚本的小对象（引擎的堆有上限），
+dom 往页里加元素（引擎的排版有上限）。
+写了 img：登录页换成一张要 20 张大图片的页，每张解开 16 MB。放不下的不画，页还在：图片都有了结果就来取 /alive。
 写了 drag：登录页换成一张要用手指拖的页：只听触摸的滑块（滑动验证常这样写），和比屏高的页。拖成了就来取 /slid、/scrolled。
 """
 import http.server, struct, sys, urllib.parse, zlib
@@ -74,8 +75,8 @@ HOGS = {
     "heap": "var a = []; for (;;) a.push({ k: [1, 2, 3, 4], s: 'x' + a.length });",
     "dom": "var s = '<div><span>x</span><b>y</b></div>'; for (var i = 0; i < 14; i++) s += s;"
     " setInterval(function () { document.body.insertAdjacentHTML('beforeend', s); }, 5);",
-    "img": "var n = 0; setInterval(function () { var i = new Image(); i.width = 8; i.src = '/big.png?' + n++;"
-    " document.body.appendChild(i); }, 50);",
+    "img": "var n = 0; function more() { var i = new Image(); i.style.position = 'absolute'; i.src = '/big.png?' + n;"
+    " document.body.appendChild(i); i.onload = i.onerror = function () { if (++n < 20) setTimeout(more, 50); else fetch('/alive'); }; } more();",
 }
 HOG = """<!doctype html><html><head><meta charset="utf-8"><title>要内存</title></head><body><p>要内存</p><script>%s</script></body></html>"""
 
@@ -137,7 +138,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, "text/html; charset=utf-8", (HOG % HOGS[MODE]).encode())
         if path == "/login" and MODE == "drag":
             return self.send(200, "text/html; charset=utf-8", DRAG.encode())
-        if path in ("/slid", "/scrolled"):
+        if path in ("/slid", "/scrolled", "/alive"):
             return self.send(200, "text/plain", b"ok")
         if path == "/login":
             if GBK:

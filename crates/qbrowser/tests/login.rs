@@ -31,6 +31,11 @@ r.onsuccess = function () { (function put() { var t = r.result.transaction('s', 
 t.oncomplete = function () { if (++n < 40) put(); else document.title = '没拦 ' + n; }; t.onabort = function () { document.title = t.error.name + ' ' + (n > 0 && n <= 8); }; })(); };</script>";
 const HOG: &str = "<title>要内存</title><script>var a = []; for (;;) a.push({ k: [1, 2, 3, 4], s: 'x' + a.length });</script>";
 
+/// 一直加大图片，加到 20 张。一张是 2048×2048，解开是 16 MB，都在屏上。文件只有几百字节：像素全是一种颜色。
+const PICTURES: &str = "<title>要图片</title><body><script>var n = 0; function more() { var i = new Image(); i.style.position = 'absolute'; i.src = '/big.png?' + n; document.body.appendChild(i);
+i.onload = i.onerror = function () { if (++n < 20) more(); else document.title = '页还在'; }; } more();</script>";
+const BIG_PNG: &[u8] = include_bytes!("big.png");
+
 /// 要手指拖的几样：只听触摸的滑块（滑动验证常这样写）、自己能滚的小框、比屏高的页。页一开就把焦点放在一格里。
 const DRAG: &str = r#"<title>拖</title><style>body{margin:0;height:3000px} div{width:200px;height:50px}
 #terms{height:100px;overflow:auto} #terms p{margin:0;height:900px}</style>
@@ -68,6 +73,8 @@ impl Gateway {
             ("GET", "http://gw.test/hog") => html(HOG),
             ("GET", "http://gw.test/deep") => html(DEEP),
             ("GET", "http://gw.test/big") => html(BIG),
+            ("GET", "http://gw.test/pictures") => html(PICTURES),
+            ("GET", u) if u.starts_with("http://gw.test/big.png") => (200, vec![("Content-Type".to_string(), "image/png".to_string())], BIG_PNG.to_vec()),
             ("GET", "http://gw.test/small") => html("<title>小</title><script>var a = new ArrayBuffer(1 << 20);</script>"),
             _ => to("http://gw.test/login"),
         }
@@ -196,6 +203,20 @@ fn a_page_cannot_fill_the_memory_with_databases() {
     let outs = run(&mut b, &mut gw);
     assert_eq!(last_page(&outs).map(|p| p.1).as_deref(), Some("QuotaExceededError true"));
     assert!(!b.full());
+}
+
+/// 页要很多大图片：放不下的不画，页还在（以前一张也不拦，要靠内核停掉整个进程）。
+#[test]
+fn a_page_with_too_many_pictures_stays() {
+    let mut gw = Gateway { posted: None };
+    let mut b = Browser::new(&[], false).unwrap();
+    b.handle(In::Size { w: 480, h: 640, scale: 1.0 });
+    b.handle(In::Open("http://gw.test/pictures".into()));
+    let outs = run(&mut b, &mut gw);
+    assert_eq!(last_page(&outs).map(|p| p.1).as_deref(), Some("页还在"));
+    let (_, peak) = b.page().image_memory();
+    assert!((16 << 20..=32 << 20).contains(&peak), "图片用到过 {peak} 字节");
+    assert!(!b.full(), "图片放不下，页不该停");
 }
 
 /// 页加了几十万个元素：到了排版的上限，浏览器也说「满了」。

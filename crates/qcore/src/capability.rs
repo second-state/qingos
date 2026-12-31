@@ -23,6 +23,12 @@ pub trait Capability: Send + Sync {
 
     async fn call(&self, args: Value) -> Result<Outcome>;
 
+    /// 按这一次的参数，要不要往上提到每次都问（ADR 0092 第 4 条）。返回问话就问：没有「以后都行」。
+    /// 只能往上提：不返回，就照说明书里的风险档。`seen` 是这个会话见过的网页和网址。
+    fn raise(&self, _args: &Value, _seen: &crate::web::Seen) -> Option<crate::web::Question> {
+        None
+    }
+
     /// 现在能不能做。要人确认的能力，守门人问人之前先问这个：做不了就直接说为什么，不让人白按一次确认键。
     /// 默认能做。
     async fn check(&self, _args: &Value) -> Result<()> {

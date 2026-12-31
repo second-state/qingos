@@ -1159,6 +1159,25 @@ pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_
 /// 盖子合上这么久就休眠。也是醒了以后盖子还合着、再睡之前等的时间：开盖的事件要到，电源键按醒的人要来得及开盖。
 pub(crate) const LID_SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// 盖子合着、电量低到这里又没在充电：不睡了，存档关机。睡着时每小时约掉 4%，不能睡到没电：
+/// rg34xxsp 睡着时锁着内存的引脚，断了电锁还在，下次可能开不了机（读代码推断，没在真机上试，固件也改了）。
+pub(crate) const SLEEP_OFF_AT: u8 = 10;
+
+/// 睡多久醒来看一次电量（秒）：照每小时掉 5% 算，到 [`SLEEP_OFF_AT`] 以前醒。最短半小时，最长 4 小时。
+/// 醒了盖子还合着，过 [`LID_SLEEP_AFTER`] 再走一遍 [`lid_sleep`]：够低就关机，不够就接着睡。
+fn sleep_look_after(percent: u8) -> u64 {
+    (percent.saturating_sub(SLEEP_OFF_AT) as u64 * 3600 / 5).clamp(30 * 60, 4 * 3600)
+}
+
+/// RTC 闹钟：过这么多秒叫醒，None 是清掉。先清再定：还有没到点的闹钟时直接写会报忙。
+fn wake_alarm(secs: Option<u64>) {
+    const ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
+    let cleared = std::fs::write(ALARM, "0");
+    if let Err(e) = secs.map_or(cleared, |n| std::fs::write(ALARM, format!("+{n}"))) {
+        eprintln!("[screen] cannot set the alarm for the battery check: {e}");
+    }
+}
+
 /// 该不该休眠：机型开了合盖休眠、盖子合了一会儿、不在关机、离上一次试也过了一会儿。
 /// 正在升级、正在装 app 时不睡：睡下就断网，写到一半停在那里。
 pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
@@ -1170,7 +1189,14 @@ pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
 /// 休眠：先替游戏存一份（睡着睡着没电了，开机能接着玩），再往 /sys/power/state 写 mem。写的这一下要到醒了才回来。
 /// 开盖、按电源键会醒。醒了盖子还合着（电源键按醒的）：过 [`LID_SLEEP_AFTER`] 再睡。
 /// 单调钟在睡着时不走，所以「盖子合久了关机」只算醒着的时间：睡了一夜不会一开盖就关机。
-pub(crate) fn lid_sleep(v: &mut View) {
+pub(crate) fn lid_sleep(v: &mut View, bus: &Bus) {
+    lid_sleep_with(v, bus, crate::charge());
+}
+
+fn lid_sleep_with(v: &mut View, bus: &Bus, before: Option<crate::Charge>) {
+    if before.is_some_and(|c| !c.power.charging && c.power.percent <= SLEEP_OFF_AT) {
+        return save_and_off(v, bus, "battery too low to sleep");
+    }
     // 无线网卡不参与休眠：掌机醒来时偶尔卡死在恢复它的那一步（12-30 真机，qnet::radio）。断不开就不睡。
     if let Some(radio) = v.radio.clone() {
         if !radio(false) {
@@ -1191,10 +1217,22 @@ pub(crate) fn lid_sleep(v: &mut View) {
         eprintln!("[screen] cannot turn off async suspend: {e}");
     }
     eprintln!("[screen] lid closed, suspending");
+    if let Some(c) = before {
+        wake_alarm(Some(sleep_look_after(c.power.percent)));
+    }
     let t = std::time::SystemTime::now();
     match std::fs::write("/sys/power/state", "mem") {
-        Ok(()) => eprintln!("[screen] woke up after {:.0} s", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+        Ok(()) => {
+            let secs = t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            eprintln!("[screen] woke up after {secs:.0} s");
+            if let (Some(before), Some(after)) = (before, crate::charge()) {
+                eprintln!("[power] {}", crate::slept_line(before, after, secs));
+            }
+        }
         Err(e) => eprintln!("[screen] suspend failed: {e}"),
+    }
+    if before.is_some() {
+        wake_alarm(None);
     }
     v.slept_at = Some(Instant::now());
 }
@@ -1224,6 +1262,10 @@ pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, 
     } else {
         return;
     };
+    save_and_off(v, bus, why);
+}
+
+fn save_and_off(v: &mut View, bus: &Bus, why: &str) {
     eprintln!("[screen] {why}, saving and powering off");
     auto_save(v);
     v.sys = Sys::Off { reboot: false };
@@ -10431,7 +10473,7 @@ col = [
         }));
         set_lid(&mut v, true);
         // 这里断不开（返回 false）：不往 /sys/power/state 写。
-        lid_sleep(&mut v);
+        lid_sleep(&mut v, &Bus::default());
         assert!(!v.radio_off && v.slept_at.is_some());
         assert!(!lid_sleep_due(&v, v.slept_at.unwrap()), "不马上再试");
         radio_tick(&mut v);
@@ -10443,6 +10485,30 @@ col = [
         radio_tick(&mut v);
         radio_tick(&mut v);
         assert_eq!(*log.lock().unwrap(), [false, true], "开盖接上，只接一次");
+    }
+
+    /// 盖子合着、电量低：不睡，关机。在充电就照睡。隔多久看一次照电量定。
+    #[test]
+    fn a_low_battery_powers_off_instead_of_sleeping() {
+        let charge = |percent, charging| Some(crate::Charge { power: crate::Power { percent, charging }, millivolts: None });
+        let bus = Bus::default();
+        // 断不开网卡：走到睡那一步就停，不往 /sys/power/state 写。
+        let closed = || {
+            let mut v = View::default();
+            v.sys = Sys::None;
+            v.lid_sleep = true;
+            v.radio = Some(std::sync::Arc::new(|_| false));
+            set_lid(&mut v, true);
+            v
+        };
+        for (c, off) in [(charge(SLEEP_OFF_AT, false), true), (charge(SLEEP_OFF_AT + 1, false), false), (charge(5, true), false), (None, false)] {
+            let mut v = closed();
+            lid_sleep_with(&mut v, &bus, c);
+            assert_eq!(matches!(v.sys, Sys::Off { .. }), off);
+            assert!(!off || !lid_sleep_due(&v, Instant::now() + LID_SLEEP_AFTER * 2), "关机的路上不再睡");
+        }
+        assert_eq!([11, 20, 87].map(sleep_look_after), [1800, 7200, 14400]);
+        assert!((SLEEP_OFF_AT + 3..=100).all(|p| sleep_look_after(p) as f64 / 3600.0 * 5.0 <= (p - SLEEP_OFF_AT) as f64), "醒得比到 10% 早");
     }
 
     /// 断开网卡的时候盖子又开了：不睡，开盖以后接回网卡。
@@ -10461,7 +10527,7 @@ col = [
             true
         }));
         set_lid(&mut v, true);
-        lid_sleep(&mut v);
+        lid_sleep(&mut v, &Bus::default());
         assert!(v.radio_off && v.slept_at.is_none(), "没去睡");
         let closed = crate::LID.lock().unwrap().take().unwrap();
         set_lid(&mut v, closed);

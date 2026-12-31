@@ -334,6 +334,31 @@ fn power_line(p: Power, millivolts: Option<u32>, screen_off: bool, lid_closed: b
     )
 }
 
+/// 睡以前、睡醒后各看一次的电量和电压。
+#[derive(Clone, Copy)]
+pub(crate) struct Charge {
+    pub(crate) power: Power,
+    pub(crate) millivolts: Option<u32>,
+}
+
+/// 没有电池是 None。
+pub(crate) fn charge() -> Option<Charge> {
+    power().map(|power| Charge { power, millivolts: battery_millivolts() })
+}
+
+/// 睡一觉用了多少电，写进日志：量休眠时的耗电只能靠它。睡得短、插过电的不算每小时多少。
+pub(crate) fn slept_line(before: Charge, after: Charge, secs: f64) -> String {
+    let one = |c: Charge| format!("{}%{}", c.power.percent, c.millivolts.map(|m| format!(" {m} mV")).unwrap_or_default());
+    let rate = if before.power.charging || after.power.charging {
+        ", charging".to_string()
+    } else if secs >= 3600.0 {
+        format!(", {:.1}% an hour", (before.power.percent as f64 - after.power.percent as f64) * 3600.0 / secs)
+    } else {
+        String::new()
+    };
+    format!("slept {secs:.0} s, battery {} to {}{rate}", one(before), one(after))
+}
+
 /// 电池的电压（毫伏）。读不到是 None。
 fn battery_millivolts() -> Option<u32> {
     std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().find_map(|e| {
@@ -2086,7 +2111,7 @@ impl Face {
                             }
                             view::net_rest_tick(&mut v, Instant::now());
                             if view::lid_sleep_due(&v, Instant::now()) {
-                                view::lid_sleep(&mut v);
+                                view::lid_sleep(&mut v, &bus3);
                             }
                             view::radio_tick(&mut v);
                             // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。
@@ -3026,6 +3051,10 @@ mod queue_tests {
         let p = Power { percent: 69, charging: false };
         assert_eq!(power_line(p, Some(3712), true, false, false, "0.10 0.12 0.09"), "battery 69% 3712 mV, discharging, screen off, lid open, Wi‑Fi not resting, load 0.10 0.12 0.09");
         assert_eq!(power_line(Power { charging: true, ..p }, None, false, true, true, "-"), "battery 69%, charging, screen off, lid closed, Wi‑Fi rests, load -");
+        let c = |percent, mv, charging| Charge { power: Power { percent, charging }, millivolts: Some(mv) };
+        assert_eq!(slept_line(c(87, 4010, false), c(47, 3700, false), 33865.0), "slept 33865 s, battery 87% 4010 mV to 47% 3700 mV, 4.3% an hour");
+        assert_eq!(slept_line(c(87, 4010, false), c(86, 4000, false), 20.0), "slept 20 s, battery 87% 4010 mV to 86% 4000 mV", "太短，不算");
+        assert!(slept_line(c(47, 3700, false), c(60, 3900, true), 7200.0).ends_with(", charging"));
     }
 
     fn shown(c: Card) -> Shown {

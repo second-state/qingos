@@ -1,0 +1,26 @@
+--- a/arch/arm/mach-sunxi/dram_sun50i_h616.c
++++ b/arch/arm/mach-sunxi/dram_sun50i_h616.c
+@@ -1488,6 +1488,15 @@
+ #define QING_MEMO_LPDDR4	0x51440008
+ #define QING_MEMO_LPDDR3	0x51440007
+ #define QING_R_RTC_BGR		0x20c
++
++/*
++ * The suspend code clears bit 0 to hold the DRAM pads while the memory is
++ * in self-refresh. The RTC keeps the bit through a reset and a power-off.
++ * If the board loses power or is reset in its sleep, nothing sets the bit
++ * again and the memory setup below fails at every boot. So set it here.
++ */
++#define QING_PAD_HOLD		((u32 *)0x070001f4)
++#define QING_PAD_RELEASE	BIT(0)
+ 
+ /*
+  * Without a memo: LPDDR4 at 1.1 V first, then LPDDR3 at 1.2 V.
+@@ -1500,6 +1509,7 @@
+ 	unsigned int n;
+ 
+ 	setbits_le32(prcm + QING_R_RTC_BGR, BIT(0));
++	setbits_le32(QING_PAD_HOLD, QING_PAD_RELEASE);
+ 	lp3_first = readl(QING_MEMO) == QING_MEMO_LPDDR3;
+ 
+ 	for (n = 0; n < 2; n++) {

@@ -117,8 +117,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   坑：Gloria 的宿主接口一变，这边出镜像时会编不过，改 `crates/qbrowser/src/lib.rs`。发版前跑 `image/weblogin-test.sh`。
 - 网页能用多少内存有两层上限（ADR 0079 第 16 条，12-12）：进程的 cgroup（192 MB），和 `qbrowser` 设小的 Gloria 的各项上限。
   Gloria 加了新的上限时，在 `crates/qbrowser/src/lib.rs` 开头设小。`image/weblogin-test.sh heap`、`dom` 验要内存的页会被引擎停下，`img` 验图片放不下时页还在。
-- Gloria 自己拿 40 个真实网页验过（12-11）：10 页正确，23 页有缺陷，7 页坏了，没有崩溃。所以真的登录页不一定登得上。
-- 没做的：屏上打中文、没触摸屏的设备、跨源的 iframe、JIT、WASM。调研在 docs/research/browser-2026-12-10.md。
+- Gloria 自己拿 40 个真实网页验过（12-16）：23 页正确，14 页有缺陷，3 页坏了，没有崩溃。坏的三页是存下的副本缺文件。真的登录页还一个都没登过。
+- 网页的图片上限是 32 MB，解码时要两份：超过约 400 万像素的图（比如 2560×1600）不画。
+- 没做的：屏上打中文、没触摸屏的设备、JIT。跨源的 iframe 和 WASM Gloria 后来做了，这边没专门验过。调研在 docs/research/browser-2026-12-10.md。
 
 **命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。

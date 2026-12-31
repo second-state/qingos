@@ -106,6 +106,9 @@ if [ "${1:-}" = img ]; then
   echo "== 三、页一直加大图片"
   check "20 张图片都有了结果，页还在跑" gw_wait "GET /alive" 90
   check "引擎说了有图片放不下" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'image limit of the page'"
+  sleep 2; shot 2-pictures
+  check "放得下的图片画出来了（全黑的大图）" sh -c "python3 -I image/png-find.py '$SHOTS/2-pictures.png' 000000 50000 >/dev/null"
+  check "日志里没有登录页地址里的参数" sh -c "! grep -q '52-54-00' '$LOG'"
   check "浏览器进程没停" sh -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'the browser process exited'"
   printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
   if [ -z "$fail" ]; then echo "== 图片放不下的页还在，过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${GW}、${SHOTS}/"; exit 1; fi

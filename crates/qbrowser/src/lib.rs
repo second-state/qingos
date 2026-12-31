@@ -155,6 +155,28 @@ pub struct Browser {
     full: bool,
 }
 
+/// 引擎和脚本的报错里常带网址，要进日志。网址只留到主机名：登录页的地址里有设备的 MAC、会话号（ADR 0079）。
+/// 末尾的「:行:列」留着，查脚本用。
+fn hosts_only(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, url) = rest.split_at(at + 3);
+        let url = &url[..url.find(|c: char| c.is_whitespace() || "\"'`<>()".contains(c)).unwrap_or(url.len())];
+        let host = &url[..url.find(['/', '?', '#']).unwrap_or(url.len())];
+        out += before;
+        // `用户:口令@主机` 也只留主机。
+        out += host.rsplit('@').next().unwrap_or_default();
+        if host.len() < url.len() {
+            let path = url.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
+            out += "/…";
+            out += url[path.len()..].find(':').map_or("", |i| &url[path.len() + i..]);
+        }
+        rest = &rest[at + 3 + url.len()..];
+    }
+    out + rest
+}
+
 impl Browser {
     /// `fonts` 是字体文件或放字体的目录。`en` 是英文界面。
     /// 取不到系统的随机数就不开页：页拿它做会话号，不能是猜得到的。
@@ -255,7 +277,7 @@ impl Browser {
         // 页的脚本出的错写到标准错误，运行时记进日志：登录不了时靠它查。控制台的普通输出不记（里面什么都可能有）。
         for e in self.page.take_log() {
             if e.level == gloria::page::LogLevel::Error {
-                eprintln!("script error: {}", e.text.chars().take(300).collect::<String>());
+                eprintln!("script error: {}", hosts_only(&e.text).chars().take(300).collect::<String>());
             }
         }
         let now = (self.page.url().to_string(), self.page.title().to_string(), pump.loading, self.page.can_go_back());
@@ -380,5 +402,23 @@ pub fn encode(m: Out) -> (Value, Vec<u8>) {
         Out::Loaded { url, status } => (json!({ "ev": "loaded", "url": url, "status": status }), Vec::new()),
         Out::Input { kind, value } => (json!({ "ev": "input", "kind": kind, "value": value }), Vec::new()),
         Out::Alert(text) => (json!({ "ev": "alert", "text": text }), Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hosts_only;
+
+    #[test]
+    fn links_in_errors_keep_only_the_host() {
+        for (text, want) in [
+            ("The script http://gw.test:8080/a.js?mac=52-54 did not load.", "The script http://gw.test:8080/… did not load."),
+            ("x is not defined\n    at f (https://gw.test/p/abc?sid=1:3:5)\n", "x is not defined\n    at f (https://gw.test/…:3:5)\n"),
+            ("https://me:pw@gw.test?t=1", "https://gw.test/…"),
+            ("http://gw.test 和 'http://b.test/#k'", "http://gw.test 和 'http://b.test/…'"),
+            ("没有网址", "没有网址"),
+        ] {
+            assert_eq!(hosts_only(text), want);
+        }
     }
 }

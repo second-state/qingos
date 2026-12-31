@@ -120,6 +120,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - Gloria 自己拿 40 个真实网页验过（12-11）：10 页正确，23 页有缺陷，7 页坏了，没有崩溃。所以真的登录页不一定登得上。
 - 没做的：屏上打中文、没触摸屏的设备、跨源的 iframe、JIT、WASM。调研在 docs/research/browser-2026-12-10.md。
 
+**系统 agent 读网页**（ADR 0092，12-31）：只定了做法，没写代码。先直接取，正文太少再用浏览器进程。先做守门人的三处改动和 `qnet::web` 的局域网限制，再加能力。
+
 **命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。
 

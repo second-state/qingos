@@ -10,7 +10,7 @@
 写了 gbk：登录页用 GBK 编码发（国内的网关常这样）。
 写了 heap、dom：登录页换成一张只要内存的页，验浏览器进程会被停下。heap 造脚本的小对象（引擎的堆有上限），
 dom 往页里加元素（引擎的排版有上限）。
-写了 img：登录页换成一张要 20 张大图片的页，每张解开 16 MB。放不下的不画，页还在：图片都有了结果就来取 /alive。
+写了 img：登录页换成一张要 20 张大图片的页，每张解开 4 MB（解码时还要一份）。前几张画得出，放不下的不画，页还在：图片都有了结果就来取 /alive。
 写了 drag：登录页换成一张要用手指拖的页：只听触摸的滑块（滑动验证常这样写），和比屏高的页。拖成了就来取 /slid、/scrolled。
 """
 import http.server, struct, sys, urllib.parse, zlib
@@ -100,7 +100,7 @@ def png(side):
             + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
 
 
-BIG_PNG = png(2048) if MODE == "img" else b""
+BIG_PNG = png(1024) if MODE == "img" else b""
 
 
 def token(room):

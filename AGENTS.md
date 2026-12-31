@@ -117,8 +117,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   坑：Gloria 的宿主接口一变，这边出镜像时会编不过，改 `crates/qbrowser/src/lib.rs`。发版前跑 `image/weblogin-test.sh`。
 - 网页能用多少内存有两层上限（ADR 0079 第 16 条，12-12）：进程的 cgroup（192 MB），和 `qbrowser` 设小的 Gloria 的各项上限。
   Gloria 加了新的上限时，在 `crates/qbrowser/src/lib.rs` 开头设小。`image/weblogin-test.sh heap`、`dom` 验要内存的页会被引擎停下，`img` 验图片放不下时页还在。
-- Gloria 自己拿 40 个真实网页验过（12-11）：10 页正确，23 页有缺陷，7 页坏了，没有崩溃。所以真的登录页不一定登得上。
-- 没做的：屏上打中文、没触摸屏的设备、跨源的 iframe、JIT、WASM。调研在 docs/research/browser-2026-12-10.md。
+- Gloria 自己拿 40 个真实网页验过（12-16）：23 页正确，14 页有缺陷，3 页坏了，没有崩溃。坏的三页是存下的副本缺文件。真的登录页还一个都没登过。
+- 网页的图片上限是 32 MB，解码时要两份：超过约 400 万像素的图（比如 2560×1600）不画。
+- 没做的：屏上打中文、没触摸屏的设备、JIT。跨源的 iframe 和 WASM Gloria 后来做了，这边没专门验过。调研在 docs/research/browser-2026-12-10.md。
 
 **系统 agent 读网页**（ADR 0092，12-31）：只定了做法，没写代码。先直接取，正文太少再用浏览器进程。先做守门人的三处改动和 `qnet::web` 的局域网限制，再加能力。
 

@@ -2816,6 +2816,13 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
 - 验了：`crates/qbrowser` 的测试。新测试 `a_page_with_too_many_pictures_stays` 把上限调大就不过。
 - 没验：没上板。`image/weblogin-test.sh img` 改成验「页还在」，没在 QEMU 里跑。cgroup 杀掉网页进程这条路，现在没有脚本验。
 
+## 2026-12-31 登录页测试重跑，网址不进日志
+
+- 在 Mac 上用 QingOS `5d71b75` 和 Gloria `c998799` 出 arm64 镜像，`image/weblogin-test.sh` 七种在 QEMU 里都过：正常、`gbk`、`heap`、`dom`、`img`、`drag`、480×320。没上板。
+- 查出：图片放不下时，引擎的报错带着登录页的完整地址，`qbrowser` 照抄进日志。真的网关常把设备的 MAC 放在地址里。
+- 改：报错里的网址只留主机名和行号。和 `qdevice` 的 `web.rs` 一样。
+- `img` 以前每张图解开 16 MB，解码时要两份，一张也画不出。改成 4 MB 一张，验放得下的画出来了、日志里没有地址的参数。
+
 ## 2026-12-31 定了系统 agent 怎么读网页（ADR 0092）
 
 - 起因：dragon 让调研 Cloudflare 开源的 Kitesurf，看有没有能借的。结论是代码不用，做法借。dragon 说按建议推进。

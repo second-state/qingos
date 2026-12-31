@@ -1,0 +1,255 @@
+QingOS：断电睡醒来，SPL 接回内存，跳进 BL31。
+
+RTC 的 0x100 有标记时：先把标记改成「正在试」，照 0x118 的内存型号和 0x114 的行列初始化，
+跳过重置内存颗粒，退出自刷新以前才放开引脚；写回训练写坏的两页，核对 BL31 的校验和，跳过去。
+哪一步不成，记步骤号，叫 AXP717 整个重启，下次是正常开机。没有标记时，开机和以前一样。
+接口和 tfa-patches/0001、stub-patches/0001 要一起改。
+改内存驱动的两处做法来自 h700-suspend-stub 的 dram-resume.patch（GPL-2.0-or-later，kailashrs）。
+
+SPDX-License-Identifier: GPL-2.0-or-later
+
+diff --git a/arch/arm/mach-sunxi/dram_sun50i_h616.c b/arch/arm/mach-sunxi/dram_sun50i_h616.c
+--- a/arch/arm/mach-sunxi/dram_sun50i_h616.c
++++ b/arch/arm/mach-sunxi/dram_sun50i_h616.c
+@@ -30,7 +30,9 @@
+  * type must fail and return, not panic: a timeout sets a flag instead.
+  */
+ #include <axp_pmic.h>
++#include <cpu_func.h>
+ #include <time.h>
++#include <asm/arch/pmic_bus.h>
+ 
+ /*
+  * Not in .bss: the SPL has its .bss in DRAM (CONFIG_SPL_BSS_START_ADDR),
+@@ -38,6 +40,16 @@
+  */
+ static bool qing_timeout __section(".data");
+ 
++/*
++ * QingOS power-off sleep: the memory is in self-refresh and the rest of the
++ * chip had no power. Then the setup must not touch the memory contents:
++ * INIT0 skips the SDRAM initialisation and the pads are released only after
++ * the DFI init, just before the memory leaves self-refresh. These two hooks
++ * do what dram-resume.patch of h700-suspend-stub does (GPL-2.0-or-later,
++ * kailashrs).
++ */
++static bool qing_resuming __section(".data");
++
+ static void qing_await_completion(u32 *reg, u32 mask, u32 val)
+ {
+ 	unsigned long tmo = timer_get_us() + 1000000;
+@@ -1105,6 +1117,10 @@
+ 	writel(0, &mctl_ctl->swctl);
+ 	clrbits_le32(&mctl_ctl->dfimisc, 0x20);
+ 
++#ifdef CONFIG_QING_DRAM_AUTO
++	if (qing_resuming)
++		setbits_le32((u32 *)0x070001f4, BIT(0));
++#endif
+ 	clrbits_le32(&mctl_ctl->pwrctl, 0x20);
+ 	writel(1, &mctl_ctl->swctl);
+ 	mctl_await_completion(&mctl_ctl->swstat, 1, 1);
+@@ -1336,6 +1352,10 @@
+ 
+ 	mctl_set_timing_params(para);
+ 
++#ifdef CONFIG_QING_DRAM_AUTO
++	if (qing_resuming)
++		clrsetbits_le32(&mctl_ctl->init[0], BIT(31) | BIT(30), BIT(30));
++#endif
+ 	writel(0, &mctl_ctl->pwrctl);
+ 
+ 	setbits_le32(&mctl_ctl->dfiupd[0], BIT(31) | BIT(30));
+@@ -1499,16 +1519,149 @@
+ #define QING_PAD_RELEASE	BIT(0)
+ 
+ /*
++ * Power-off sleep. The suspend code in SRAM (stub-patches/) writes the block
++ * and the mark, BL31 (tfa-patches/) goes on from the entry in the block.
++ * Keep the three in step. All registers here are in the RTC, which keeps
++ * its power.
++ */
++#define QING_PS_MARK		((u32 *)0x07000100)
++#define QING_PS_MARK_ASLEEP	0x51505331	/* "QPS1": the 1 is the version */
++#define QING_PS_MARK_TRYING	0x51505431	/* "QPT1" */
++/* 0x5150 << 16 | version of this SPL << 8 | wake-ups that failed in a row */
++#define QING_PS_COUNT		((u32 *)0x07000104)
++#define QING_PS_COUNT_MAGIC	0x51500000
++#define QING_PS_SPL_VERSION	(1 << 8)
++/* The step, read by sleeplog.rs after a reset. */
++#define QING_PS_STAGE		((u32 *)0x0700010c)
++/* cols | rows << 8 | ranks << 16 | full width << 24, from the suspend code */
++#define QING_PS_CONFIG		((u32 *)0x07000114)
++
++/* In the 256 KiB that are reserved for BL31. */
++#define QING_PS_BL31		0x40000000UL
++#define QING_PS_BLOCK		0x4003c000UL
++#define QING_PS_BLOCK_MAGIC	0x5150424c
++#define QING_PS_SAVE		0x1000
++
++struct qing_ps_block {
++	u32 magic;
++	u32 entry;
++	u32 half;	/* address of the second area that the training writes */
++	u32 sum;
++};
++
++/* Also turns the RTC bus clock on, for the readers and writers below. */
++bool qing_sleep_pending(void)
++{
++	setbits_le32((void *)SUNXI_PRCM_BASE + QING_R_RTC_BGR, BIT(0));
++	return readl(QING_PS_MARK) == QING_PS_MARK_ASLEEP;
++}
++
++static u32 qing_sum(u32 s, unsigned long from, unsigned long to)
++{
++	for (; from < to; from += 4)
++		s = (s << 1 | s >> 31) + readl(from);
++	return s;
++}
++
++/* The game is lost, the save file is not: a full power cycle, then a normal boot. */
++static void __noreturn qing_resume_failed(u32 stage)
++{
++	writel(stage, QING_PS_STAGE);
++	pmic_bus_setbits(0x27, BIT(1));		/* AXP717: restart */
++	mdelay(1000);
++	reset_cpu();
++	unreachable();
++}
++
++static void __noreturn qing_resume(void)
++{
++	const struct qing_ps_block *blk = (void *)QING_PS_BLOCK;
++	u32 word = readl(QING_PS_CONFIG), memo = readl(QING_MEMO);
++	struct dram_config config;
++	unsigned long half, i;
++	u32 count, sum;
++
++	/* From here on the next start is a normal boot, whatever happens. */
++	writel(QING_PS_MARK_TRYING, QING_PS_MARK);
++	count = readl(QING_PS_COUNT);
++	count = (count >> 16) == (QING_PS_COUNT_MAGIC >> 16) ? count & 0xff : 0;
++	if (count < 0xff)
++		count++;
++	writel(QING_PS_COUNT_MAGIC | QING_PS_SPL_VERSION | count, QING_PS_COUNT);
++	writel(0x80, QING_PS_STAGE);
++
++	/* 16 s for the way back to Linux; BL31 gives the watchdog back. */
++	writel(1, (u32 *)0x030090b4);
++	writel(0xb1, (u32 *)0x030090b8);
++	writel(0xa57 << 1 | 1, (u32 *)0x030090b0);
++
++	config.cols = word & 0xff;
++	config.rows = word >> 8 & 0xff;
++	config.ranks = word >> 16 & 0xff;
++	config.bus_full_width = word >> 24 & 0xff;
++	if ((memo != QING_MEMO_LPDDR4 && memo != QING_MEMO_LPDDR3) ||
++	    config.cols < 7 || config.cols > 12 ||
++	    config.rows < 13 || config.rows > 18 ||
++	    config.ranks < 1 || config.ranks > 2 || config.bus_full_width > 1)
++		qing_resume_failed(0x8a);
++
++	/* One type, one geometry: a wrong try would destroy the contents. */
++	qing_resuming = true;
++	qing_timeout = false;
++	if (!mctl_core_init(memo == QING_MEMO_LPDDR3 ? &para_lpddr3 : &para, &config))
++		qing_resume_failed(0x8b);
++	if (qing_timeout)
++		qing_resume_failed(0x8c);
++	mctl_set_master_priority();
++	writel(0x81, QING_PS_STAGE);
++
++	half = CFG_SYS_SDRAM_BASE + mctl_calc_size(&config) / 2;
++	if (blk->magic != QING_PS_BLOCK_MAGIC || blk->half != half ||
++	    blk->entry < QING_PS_BL31 || blk->entry >= QING_PS_BLOCK)
++		qing_resume_failed(0x8d);
++
++	/* What the training wrote over: the start of BL31 and of the upper half. */
++	for (i = 0; i < QING_PS_SAVE; i += 4) {
++		writel(readl(QING_PS_BLOCK + QING_PS_SAVE + i), QING_PS_BL31 + i);
++		writel(readl(QING_PS_BLOCK + 2 * QING_PS_SAVE + i), half + i);
++	}
++	sum = qing_sum(blk->entry ^ blk->half, QING_PS_BL31, QING_PS_BLOCK);
++	sum = qing_sum(sum, QING_PS_BLOCK + QING_PS_SAVE, QING_PS_BLOCK + 3 * QING_PS_SAVE);
++	if (sum != blk->sum)
++		qing_resume_failed(0x8e);
++	writel(0x82, QING_PS_STAGE);
++
++	/* The data cache of the SPL is off. */
++	asm volatile("dsb	sy\n"
++		     "ic	iallu\n"
++		     "dsb	sy\n"
++		     "isb\n"
++		     "br	%0\n" : : "r" ((u64)blk->entry) : "memory");
++	unreachable();
++}
++
++/* A normal boot: no sleep to come back from. Tell BL31 what this SPL can do. */
++static void qing_sleep_none(void)
++{
++	u32 count = readl(QING_PS_COUNT);
++
++	count = (count >> 16) == (QING_PS_COUNT_MAGIC >> 16) ? count & 0xff : 0;
++	writel(0, QING_PS_MARK);
++	writel(QING_PS_COUNT_MAGIC | QING_PS_SPL_VERSION | count, QING_PS_COUNT);
++}
++
++/*
+  * Without a memo: LPDDR4 at 1.1 V first, then LPDDR3 at 1.2 V.
+  * U-Boot proper and the kernel read the type from the controller (MSTR).
+  */
+ static void qing_detect(struct dram_config *config)
+ {
+-	void *const prcm = (void *)SUNXI_PRCM_BASE;
+ 	bool lp3_first;
+ 	unsigned int n;
+ 
+-	setbits_le32(prcm + QING_R_RTC_BGR, BIT(0));
++	if (qing_sleep_pending())
++		qing_resume();
++	qing_sleep_none();
+ 	setbits_le32(QING_PAD_HOLD, QING_PAD_RELEASE);
+ 	lp3_first = readl(QING_MEMO) == QING_MEMO_LPDDR3;
+ 
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -552,9 +552,17 @@
+ 	spl->dram_size = dram_size >> 20;
+ }
+ 
++#ifdef CONFIG_QING_DRAM_AUTO
++bool qing_sleep_pending(void);
++#else
++static inline bool qing_sleep_pending(void) { return false; }
++#endif
++
+ void sunxi_board_init(void)
+ {
+ 	int power_failed = 0;
++	/* Back from the power-off sleep: the memory holds the game. */
++	bool resuming = qing_sleep_pending();
+ 
+ #ifdef CONFIG_LED_STATUS
+ 	if (IS_ENABLED(CONFIG_SPL_DRIVERS_MISC))
+@@ -572,7 +580,7 @@
+ 	defined CONFIG_AXP803_POWER
+ 	power_failed = axp_init();
+ 
+-	if (IS_ENABLED(CONFIG_AXP_DISABLE_BOOT_ON_POWERON) && !power_failed) {
++	if (IS_ENABLED(CONFIG_AXP_DISABLE_BOOT_ON_POWERON) && !power_failed && !resuming) {
+ 		u8 boot_reason;
+ 
+ 		pmic_bus_read(AXP_POWER_STATUS, &boot_reason);
+@@ -589,7 +597,9 @@
+ 	power_failed |= axp_set_dcdc2(CONFIG_AXP_DCDC2_VOLT);
+ #endif
+ #ifdef CONFIG_AXP_DCDC3_VOLT
+-	power_failed |= axp_set_dcdc3(CONFIG_AXP_DCDC3_VOLT);
++	/* Not while the memory is in self-refresh: LPDDR3 needs its 1.2 V. */
++	if (!resuming)
++		power_failed |= axp_set_dcdc3(CONFIG_AXP_DCDC3_VOLT);
+ #endif
+ #ifdef CONFIG_AXP_DCDC4_VOLT
+ 	power_failed |= axp_set_dcdc4(CONFIG_AXP_DCDC4_VOLT);

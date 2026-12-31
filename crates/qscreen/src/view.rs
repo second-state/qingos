@@ -1180,9 +1180,16 @@ pub(crate) fn lid_sleep(v: &mut View) {
         eprintln!("[screen] cannot turn off async suspend: {e}");
     }
     eprintln!("[screen] lid closed, suspending");
+    let before = crate::charge();
     let t = std::time::SystemTime::now();
     match std::fs::write("/sys/power/state", "mem") {
-        Ok(()) => eprintln!("[screen] woke up after {:.0} s", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+        Ok(()) => {
+            let secs = t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            eprintln!("[screen] woke up after {secs:.0} s");
+            if let (Some(before), Some(after)) = (before, crate::charge()) {
+                eprintln!("[power] {}", crate::slept_line(before, after, secs));
+            }
+        }
         Err(e) => eprintln!("[screen] suspend failed: {e}"),
     }
     v.slept_at = Some(Instant::now());

@@ -268,7 +268,14 @@ pub async fn settle() {
         split(&fw)?;
         let dev = disk_of(&esp).context("找不到启动分区在哪块盘上")?;
         let mut disk = std::fs::OpenOptions::new().read(true).write(true).open(&dev).with_context(|| format!("打不开 {}", dev.display()))?;
-        update(&mut disk, &fw)
+        // 从动手写起就算换过：写到一半失败的也算。
+        qcore::power_off_sleep::firmware_written(true);
+        let done = update(&mut disk, &fw)?;
+        match done {
+            Some(_) => qcore::power_off_sleep::forget_failures(),
+            None => qcore::power_off_sleep::firmware_written(false),
+        }
+        Ok(done)
     })
     .await;
     match done {

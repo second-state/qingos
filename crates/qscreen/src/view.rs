@@ -1169,6 +1169,25 @@ fn sleep_look_after(percent: u8) -> u64 {
     (percent.saturating_sub(SLEEP_OFF_AT) as u64 * 3600 / 5).clamp(30 * 60, 4 * 3600)
 }
 
+/// 这一觉怎么睡：断不断电，RTC 闹钟定多久。
+#[derive(Debug, PartialEq)]
+struct Nap {
+    power_off: bool,
+    alarm: Option<u64>,
+}
+
+/// 先平常睡，开盖就醒；睡满 `after` 秒改成断电睡（qcore::power_off_sleep），那以后只有电源键能醒，闹钟也叫不醒。
+/// 在充电就一直平常睡：不用省电，开盖就醒更好用。`after` 是 None 就不断电。
+fn nap(slept: f64, after: Option<u64>, charge: Option<crate::Charge>) -> Nap {
+    let look = charge.map(|c| sleep_look_after(c.power.percent));
+    match after.filter(|_| charge.is_some_and(|c| !c.power.charging)) {
+        // 闹钟按秒走，早醒几秒也算睡满。
+        Some(after) if slept + 5.0 >= after as f64 => Nap { power_off: true, alarm: None },
+        Some(after) => Nap { power_off: false, alarm: look.map(|l| l.min((after as f64 - slept).ceil() as u64)) },
+        None => Nap { power_off: false, alarm: look },
+    }
+}
+
 /// RTC 闹钟：过这么多秒叫醒，None 是清掉。先清再定：还有没到点的闹钟时直接写会报忙。
 fn wake_alarm(secs: Option<u64>) {
     const ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
@@ -1217,19 +1236,45 @@ fn lid_sleep_with(v: &mut View, bus: &Bus, before: Option<crate::Charge>) {
         eprintln!("[screen] cannot turn off async suspend: {e}");
     }
     eprintln!("[screen] lid closed, suspending");
-    if let Some(c) = before {
-        wake_alarm(Some(sleep_look_after(c.power.percent)));
+    let up = qcore::power_off_sleep::uptime();
+    let slept = up - *v.nap_since.get_or_insert(up);
+    let mut plan = nap(slept, qcore::power_off_sleep::after(), before);
+    if plan.power_off {
+        match qcore::power_off_sleep::arm("1") {
+            Ok(()) => eprintln!("[screen] the power goes off in this sleep, only the power key wakes it"),
+            Err(e) => {
+                eprintln!("[screen] cannot turn the power off in this sleep: {e}");
+                plan = nap(slept, None, before);
+            }
+        }
+    }
+    if before.is_some() {
+        wake_alarm(plan.alarm);
+    }
+    // 断了电开盖叫不醒：到这一步盖子已经开了就不睡。
+    if plan.power_off && crate::LID_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+        let _ = qcore::power_off_sleep::arm("0");
+        eprintln!("[screen] lid opened before the suspend, staying awake");
+        return;
     }
     let t = std::time::SystemTime::now();
     match std::fs::write("/sys/power/state", "mem") {
         Ok(()) => {
             let secs = t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0);
             eprintln!("[screen] woke up after {secs:.0} s");
+            if plan.power_off {
+                eprintln!("[screen] the last sleep was: {}", qcore::power_off_sleep::read("last_sleep"));
+            }
             if let (Some(before), Some(after)) = (before, crate::charge()) {
                 eprintln!("[power] {}", crate::slept_line(before, after, secs));
             }
         }
-        Err(e) => eprintln!("[screen] suspend failed: {e}"),
+        Err(e) => {
+            eprintln!("[screen] suspend failed: {e}");
+            if plan.power_off {
+                let _ = qcore::power_off_sleep::arm("0");
+            }
+        }
     }
     if before.is_some() {
         wake_alarm(None);
@@ -3139,6 +3184,7 @@ pub(crate) fn set_lid(v: &mut View, closed: bool) {
     }
     v.lid_closed = closed;
     v.lid_at = closed.then(Instant::now);
+    v.nap_since = None;
     v.touched = Instant::now();
     eprintln!("[screen] lid {}", if closed { "closed" } else { "opened" });
 }
@@ -10509,6 +10555,25 @@ col = [
         }
         assert_eq!([11, 20, 87].map(sleep_look_after), [1800, 7200, 14400]);
         assert!((SLEEP_OFF_AT + 3..=100).all(|p| sleep_look_after(p) as f64 / 3600.0 * 5.0 <= (p - SLEEP_OFF_AT) as f64), "醒得比到 10% 早");
+    }
+
+    /// 先平常睡，睡满了改成断电睡。在充电、没开这个功能，就一直平常睡。
+    #[test]
+    fn a_long_nap_turns_the_power_off() {
+        let on = |percent, charging| Some(crate::Charge { power: crate::Power { percent, charging }, millivolts: None });
+        let plan = |power_off, alarm| Nap { power_off, alarm };
+        assert_eq!(nap(0.0, Some(1800), on(87, false)), plan(false, Some(1800)), "闹钟定在改的时候");
+        assert_eq!(nap(600.5, Some(1800), on(87, false)), plan(false, Some(1200)), "中间醒过，接着算");
+        assert_eq!(nap(1799.0, Some(1800), on(87, false)), plan(true, None));
+        assert_eq!(nap(9999.0, Some(1800), on(87, true)), plan(false, Some(14400)), "在充电");
+        assert_eq!(nap(9999.0, None, on(20, false)), plan(false, Some(7200)), "没开");
+        assert_eq!(nap(9999.0, Some(1800), None), plan(false, None), "没有电池");
+        assert_eq!(nap(0.0, Some(7200), on(12, false)), plan(false, Some(1800)), "电量低，先醒来看电量");
+        let mut v = View::default();
+        set_lid(&mut v, true);
+        v.nap_since = Some(5.0);
+        set_lid(&mut v, false);
+        assert_eq!(v.nap_since, None, "开过盖，重新算");
     }
 
     /// 断开网卡的时候盖子又开了：不睡，开盖以后接回网卡。

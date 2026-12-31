@@ -1165,13 +1165,13 @@ struct Nap {
     alarm: Option<u64>,
 }
 
-/// 先平常睡，开盖就醒；睡满 `after` 秒改成断电睡（qcore::power_off_sleep），那以后只有电源键能醒，闹钟也叫不醒。
+/// 先平常睡，开盖就醒；睡满 `after` 秒改成断电睡（qcore::power_off_sleep），那以后只有电源键能醒。
 /// 在充电就一直平常睡：不用省电，开盖就醒更好用。`after` 是 None 就不断电。
 fn nap(slept: f64, after: Option<u64>, charge: Option<crate::Charge>) -> Nap {
     let look = charge.map(|c| sleep_look_after(c.power.percent));
     match after.filter(|_| charge.is_some_and(|c| !c.power.charging)) {
-        // 闹钟按秒走，早醒几秒也算睡满。
-        Some(after) if slept + 5.0 >= after as f64 => Nap { power_off: true, alarm: None },
+        // 闹钟按秒走，早醒几秒也算睡满。断电那次也定闹钟：没断成时固件退回平常睡，还要靠它醒来看电量。
+        Some(after) if slept + 5.0 >= after as f64 => Nap { power_off: true, alarm: look },
         Some(after) => Nap { power_off: false, alarm: look.map(|l| l.min((after as f64 - slept).ceil() as u64)) },
         None => Nap { power_off: false, alarm: look },
     }
@@ -10482,7 +10482,7 @@ col = [
         let plan = |power_off, alarm| Nap { power_off, alarm };
         assert_eq!(nap(0.0, Some(1800), on(87, false)), plan(false, Some(1800)), "闹钟定在改的时候");
         assert_eq!(nap(600.5, Some(1800), on(87, false)), plan(false, Some(1200)), "中间醒过，接着算");
-        assert_eq!(nap(1799.0, Some(1800), on(87, false)), plan(true, None));
+        assert_eq!(nap(1799.0, Some(1800), on(87, false)), plan(true, Some(14400)));
         assert_eq!(nap(9999.0, Some(1800), on(87, true)), plan(false, Some(14400)), "在充电");
         assert_eq!(nap(9999.0, None, on(20, false)), plan(false, Some(7200)), "没开");
         assert_eq!(nap(9999.0, Some(1800), None), plan(false, None), "没有电池");

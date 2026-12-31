@@ -337,8 +337,8 @@ fn power_line(p: Power, millivolts: Option<u32>, screen_off: bool, lid_closed: b
 /// 睡以前、睡醒后各看一次的电量和电压。
 #[derive(Clone, Copy)]
 pub(crate) struct Charge {
-    power: Power,
-    millivolts: Option<u32>,
+    pub(crate) power: Power,
+    pub(crate) millivolts: Option<u32>,
 }
 
 /// 没有电池是 None。
@@ -2106,7 +2106,7 @@ impl Face {
                             }
                             view::net_rest_tick(&mut v, Instant::now());
                             if view::lid_sleep_due(&v, Instant::now()) {
-                                view::lid_sleep(&mut v);
+                                view::lid_sleep(&mut v, &bus3);
                             }
                             view::radio_tick(&mut v);
                             // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。

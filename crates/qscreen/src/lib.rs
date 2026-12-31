@@ -1163,6 +1163,8 @@ pub(crate) struct View {
     pub radio: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
     /// 上一次试着休眠是什么时候：醒了以后隔一会儿才再睡，等开盖的事件到。
     pub slept_at: Option<Instant>,
+    /// 这次合盖从什么时候开始睡（开机到那时多少秒，睡着的也算）。开盖就清掉。
+    pub nap_since: Option<f64>,
     /// 无线网卡为休眠断开着：盖子打开才接上。
     pub radio_off: bool,
     /// 菜单层换到了存档、读档那一页。
@@ -1392,6 +1394,7 @@ impl Default for View {
             lid_sleep: false,
             radio: None,
             slept_at: None,
+            nap_since: None,
             radio_off: false,
             slots: None,
             menu_note: String::new(),

@@ -664,6 +664,19 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
+        ("GET", "/api/debug/suspend") => {
+            // 上一次断电睡的检查：醒来写的结果，和内核现在怎么说。`boot` 变了、state 还是 asleep：没醒过来，重新开了机。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            use qcore::power_off_sleep as nap;
+            let check: Value = std::fs::read_to_string(nap::CHECK).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            Response::json(json!({
+                "ok": true, "check": check, "boot": boot_id(), "not_ready": nap::not_ready(), "status": nap::read("status"),
+                "failures": nap::read("failures"), "last_sleep": nap::read("last_sleep"), "last_step": nap::read("last_step"),
+                "after_minutes": std::fs::read_to_string(nap::FILE).ok().map(|t| t.trim().to_string()),
+            })).write(&mut sock).await
+        }
         ("POST", "/api/debug/suspend") => {
             // 开发者试休眠（rg34xxsp，12-15）：先回话，一秒后往 /sys/power/state 写 mem。醒了在日志里说睡了多久。
             // 合盖就睡的逻辑没接上之前，只有这一个入口。
@@ -691,6 +704,23 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let test = body["test"].as_str().unwrap_or("none").to_string();
             if !["none", "freezer", "devices", "platform", "processors", "core"].contains(&test.as_str()) {
                 return Response::json(json!({"ok":false,"error":"test 不认得"})).status(400).write(&mut sock).await;
+            }
+            // "lid_power_off":30：合盖平常睡 30 分钟以后改成断电睡，0 是不用。只改设置，不睡。
+            if let Some(minutes) = body["lid_power_off"].as_u64() {
+                let r = qcore::write_atomic(std::path::Path::new(qcore::power_off_sleep::FILE), minutes.to_string().as_bytes(), None);
+                eprintln!("[console] power-off sleep with the lid closed after {minutes} min: {r:?}");
+                return Response::json(json!({"ok": r.is_ok(), "not_ready": qcore::power_off_sleep::not_ready()})).write(&mut sock).await;
+            }
+            // "power_off":"test" 走一遍断电醒来的路，不断电，自己醒；"on" 真的断电，要人按电源键。睡以前写满六成内存，醒来对一遍。
+            let power_off = body["power_off"].as_str().map(str::to_string);
+            if power_off.as_deref().is_some_and(|p| p != "test" && p != "on") {
+                return Response::json(json!({"ok":false,"error":"power_off 不认得"})).status(400).write(&mut sock).await;
+            }
+            // 和合盖走一样的路：断开网卡再睡。真的断电要人按键醒，一次只睡一回。
+            let radio = radio || power_off.is_some();
+            let times = if power_off.as_deref() == Some("on") { 1 } else { times };
+            if let Some(why) = power_off.as_ref().and_then(|_| qcore::power_off_sleep::not_ready()) {
+                return Response::json(json!({"ok":false,"error":format!("不能断电睡：{why}")})).write(&mut sock).await;
             }
             let part = |k: &str| body["unbind"][k].as_str().filter(|v| !v.is_empty() && !v.contains('/') && *v != "." && *v != "..").map(str::to_string);
             let unbind = match (&body["unbind"], part("bus"), part("driver"), part("device")) {
@@ -736,17 +766,46 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                             return;
                         }
                     }
+                    let memory = power_off.as_ref().map(|_| qcore::power_off_sleep::MemoryCheck::fill(n));
+                    if let Some(p) = &power_off {
+                        // 断了电闹钟叫不醒：清掉，免得醒着时才到点。
+                        let _ = std::fs::write("/sys/class/rtc/rtc0/wakealarm", "0");
+                        note_check(json!({"state":"asleep","mode":p,"n":n,"times":times,"mib":memory.as_ref().map(|m| m.mib()),"boot":boot_id()}));
+                        if let Err(e) = qcore::power_off_sleep::arm(if p == "on" { "1" } else { "test" }) {
+                            note_check(json!({"state":"refused","mode":p,"n":n,"error":e.to_string(),"boot":boot_id()}));
+                            qnet_radio_on(radio);
+                            return eprintln!("[console] cannot turn the power off in this sleep: {e}");
+                        }
+                    }
                     eprintln!("[console] suspend {n}/{times}: writing mem (test {test}, async {together}, radio {radio})");
                     save_log_now();
                     let t = std::time::SystemTime::now();
-                    match std::fs::write("/sys/power/state", "mem") {
+                    let slept = std::fs::write("/sys/power/state", "mem");
+                    let secs_slept = t.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+                    match &slept {
                         Ok(()) => eprintln!("[console] woke up {n}/{times}: {:.0} s passed on the wall clock", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
                         Err(e) => eprintln!("[console] suspend failed {n}/{times}: {e}"),
                     }
-                    #[cfg(target_os = "linux")]
-                    if radio {
-                        qnet::radio::on();
+                    if let Some(m) = memory {
+                        let bad = m.bad_pages();
+                        let last = qcore::power_off_sleep::read("last_sleep");
+                        let state = match (&slept, bad, last.as_str()) {
+                            (Err(_), ..) => "suspend_failed",
+                            (_, 1.., _) => "memory_changed",
+                            // 没断成：固件不肯时悄悄退回平常睡。test 走的也是断电那条路，一样要看。
+                            (_, _, l) if l != "power-off" => "stayed_on",
+                            _ => "ok",
+                        };
+                        note_check(json!({"state":state,"mode":power_off,"n":n,"times":times,"mib":m.mib(),"bad_pages":bad,"secs":secs_slept,"last_sleep":last,"boot":boot_id()}));
+                        eprintln!("[console] power-off sleep {n}/{times}: last sleep {}, memory {} MiB checked, {bad} bad pages", qcore::power_off_sleep::read("last_sleep"), m.mib());
+                        save_log_now();
+                        if state != "ok" {
+                            let _ = qcore::power_off_sleep::arm("0");
+                            qnet_radio_on(radio);
+                            return eprintln!("[console] the power-off sleep check stops: {state}");
+                        }
                     }
+                    qnet_radio_on(radio);
                     std::thread::sleep(std::time::Duration::from_secs(awake));
                 }
             });
@@ -1984,6 +2043,28 @@ async fn events(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()
         }
     }
     Ok(())
+}
+
+/// 这次开机的编号（内核给的，每次开机都不一样）。
+fn boot_id() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_string()
+}
+
+/// 断电睡的检查走到哪了。睡以前要落到卡上：醒不过来时只剩它。
+fn note_check(v: Value) {
+    if let Err(e) = qcore::write_atomic(std::path::Path::new(qcore::power_off_sleep::CHECK), v.to_string().as_bytes(), None) {
+        eprintln!("[console] cannot save the power-off sleep check: {e}");
+    }
+}
+
+/// 接上为休眠断开的无线网卡。
+fn qnet_radio_on(radio: bool) {
+    #[cfg(target_os = "linux")]
+    if radio {
+        qnet::radio::on();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = radio;
 }
 
 #[cfg(test)]

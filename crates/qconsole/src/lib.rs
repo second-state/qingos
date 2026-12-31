@@ -792,8 +792,8 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                         let state = match (&slept, bad, last.as_str()) {
                             (Err(_), ..) => "suspend_failed",
                             (_, 1.., _) => "memory_changed",
-                            // 真的断电却没断成：固件退回带电睡。
-                            (_, _, l) if power_off.as_deref() == Some("on") && l != "power-off" => "stayed_on",
+                            // 没断成：固件不肯时悄悄退回平常睡。test 走的也是断电那条路，一样要看。
+                            (_, _, l) if l != "power-off" => "stayed_on",
                             _ => "ok",
                         };
                         note_check(json!({"state":state,"mode":power_off,"n":n,"times":times,"mib":m.mib(),"bad_pages":bad,"secs":secs_slept,"last_sleep":last,"boot":boot_id()}));

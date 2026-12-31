@@ -3,6 +3,7 @@ QingOS：断电睡醒来，SPL 接回内存，跳进 BL31。
 RTC 的 0x100 有标记时：先把标记改成「正在试」，照 0x118 的内存型号和 0x114 的行列初始化，
 跳过重置内存颗粒，退出自刷新以前才放开引脚；写回训练写坏的两页，核对 BL31 的校验和，跳过去。
 哪一步不成，记步骤号，叫 AXP717 整个重启，下次是正常开机。没有标记时，开机和以前一样。
+已经连着失败两次还有标记，标记就是错的，照平常开机：不会一直转圈。
 接口和 tfa-patches/0001、stub-patches/0001 要一起改。
 改内存驱动的两处做法来自 h700-suspend-stub 的 dram-resume.patch（GPL-2.0-or-later，kailashrs）。
 
@@ -60,7 +61,7 @@ diff --git a/arch/arm/mach-sunxi/dram_sun50i_h616.c b/arch/arm/mach-sunxi/dram_s
  	writel(0, &mctl_ctl->pwrctl);
  
  	setbits_le32(&mctl_ctl->dfiupd[0], BIT(31) | BIT(30));
-@@ -1499,16 +1519,149 @@
+@@ -1499,16 +1519,160 @@
  #define QING_PAD_RELEASE	BIT(0)
  
  /*
@@ -94,11 +95,25 @@ diff --git a/arch/arm/mach-sunxi/dram_sun50i_h616.c b/arch/arm/mach-sunxi/dram_s
 +	u32 sum;
 +};
 +
-+/* Also turns the RTC bus clock on, for the readers and writers below. */
++#define QING_PS_MAX_FAILURES	2
++
++static u32 qing_ps_failures(void)
++{
++	u32 count = readl(QING_PS_COUNT);
++
++	return (count >> 16) == (QING_PS_COUNT_MAGIC >> 16) ? count & 0xff : 0;
++}
++
++/*
++ * Also turns the RTC bus clock on, for the readers and writers below.
++ * BL31 does not sleep like this after two failures. So a mark with that
++ * count is wrong: boot normally, or it could go round for ever.
++ */
 +bool qing_sleep_pending(void)
 +{
 +	setbits_le32((void *)SUNXI_PRCM_BASE + QING_R_RTC_BGR, BIT(0));
-+	return readl(QING_PS_MARK) == QING_PS_MARK_ASLEEP;
++	return readl(QING_PS_MARK) == QING_PS_MARK_ASLEEP &&
++	       qing_ps_failures() < QING_PS_MAX_FAILURES;
 +}
 +
 +static u32 qing_sum(u32 s, unsigned long from, unsigned long to)
@@ -128,12 +143,11 @@ diff --git a/arch/arm/mach-sunxi/dram_sun50i_h616.c b/arch/arm/mach-sunxi/dram_s
 +
 +	/* From here on the next start is a normal boot, whatever happens. */
 +	writel(QING_PS_MARK_TRYING, QING_PS_MARK);
-+	count = readl(QING_PS_COUNT);
-+	count = (count >> 16) == (QING_PS_COUNT_MAGIC >> 16) ? count & 0xff : 0;
-+	if (count < 0xff)
-+		count++;
++	count = qing_ps_failures() + 1;
 +	writel(QING_PS_COUNT_MAGIC | QING_PS_SPL_VERSION | count, QING_PS_COUNT);
 +	writel(0x80, QING_PS_STAGE);
++	/* The RTC runs at 32 kHz: let it take these before anything can reset. */
++	mdelay(1);
 +
 +	/* 16 s for the way back to Linux; BL31 gives the watchdog back. */
 +	writel(1, (u32 *)0x030090b4);
@@ -188,11 +202,9 @@ diff --git a/arch/arm/mach-sunxi/dram_sun50i_h616.c b/arch/arm/mach-sunxi/dram_s
 +/* A normal boot: no sleep to come back from. Tell BL31 what this SPL can do. */
 +static void qing_sleep_none(void)
 +{
-+	u32 count = readl(QING_PS_COUNT);
-+
-+	count = (count >> 16) == (QING_PS_COUNT_MAGIC >> 16) ? count & 0xff : 0;
 +	writel(0, QING_PS_MARK);
-+	writel(QING_PS_COUNT_MAGIC | QING_PS_SPL_VERSION | count, QING_PS_COUNT);
++	writel(QING_PS_COUNT_MAGIC | QING_PS_SPL_VERSION | qing_ps_failures(),
++	       QING_PS_COUNT);
 +}
 +
 +/*

@@ -26,7 +26,7 @@ case "$ARCH" in
   *) echo "不认识的 ARCH=$ARCH" >&2; exit 1 ;;
 esac
 
-if [ -e /dev/kvm ] && [ "$ARCH" = "$(uname -m)" ]; then
+if [ -w /dev/kvm ] && [ "$ARCH" = "$(uname -m)" ]; then
   MACHINE="$MACHINE -enable-kvm -cpu host"
 elif [ "$(uname -s)" = Darwin ] && [ "$ARCH" = aarch64 ] && [ "$(uname -m)" = arm64 ]; then
   # Apple 芯片的 Mac 跑板子的 arm64 镜像：HVF 加速，比 x86 的纯模拟快几十倍。

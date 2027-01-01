@@ -25,6 +25,8 @@ pub(super) struct TurnState {
     pub truncated: usize,
     /// 被规矩拦了几次。
     pub barred: usize,
+    /// 取过哪几个网页（ADR 0092）。接着读同一个不另算。
+    pub pages: Vec<String>,
     /// 说过「预算快用完了」。
     pub warned: bool,
 }
@@ -36,7 +38,7 @@ pub(super) const MAX_BARRED: usize = 1;
 
 impl Default for TurnState {
     fn default() -> Self {
-        TurnState { did_tools: false, all_local: true, truncated: 0, barred: 0, warned: false }
+        TurnState { did_tools: false, all_local: true, truncated: 0, barred: 0, pages: vec![], warned: false }
     }
 }
 
@@ -116,6 +118,16 @@ pub(super) async fn before_call(
     }
     if specs.iter().find(|s| s.name == call.name).map(|s| s.risk) != Some(Risk::Local) {
         turn.all_local = false;
+    }
+    if call.name == crate::web::FETCH {
+        let url = call.args["url"].as_str().unwrap_or("").trim().to_string();
+        let max = m.cfg.web.as_ref().map_or(0, |w| w.pages_per_turn);
+        if !turn.pages.contains(&url) {
+            if turn.pages.len() >= max {
+                return Call::Result(json!({ "tool": call.name, "error": format!("这个回合已经取了 {max} 个网页，不能再取。拿读到的回答，或者问使用者要不要接着查") }));
+            }
+            turn.pages.push(url);
+        }
     }
     let origin = if m.is_tidying() {
         Origin::Tidy

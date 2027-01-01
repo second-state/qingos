@@ -31,6 +31,8 @@ pub struct Config {
     pub sense: Option<SenseCfg>,
     /// 浏览器进程（docs/adr/0079）。不写就没有：登录页 Wi‑Fi 只挂横条，不能在设备上登录。
     pub browser: Option<BrowserCfg>,
+    /// 系统 agent 读网页（docs/adr/0092）。不写就没有 `qing.fetch`。
+    pub web: Option<WebCfg>,
     /// 蓝牙（docs/adr/0081）。不写就没有：设置里没有蓝牙开关，集市没有「网站」那一栏。
     pub bluetooth: Option<BluetoothCfg>,
     /// 云上编译（docs/adr/0063）：编译服务和登录的地址。不写就没有 `qing.build`。
@@ -1444,6 +1446,25 @@ pub struct BrowserCfg {
 impl Default for BrowserCfg {
     fn default() -> Self {
         BrowserCfg { command: "/bin/qbrowser".into(), uid: 1050, memory_mb: 192 }
+    }
+}
+
+/// 系统 agent 读网页（docs/adr/0092）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct WebCfg {
+    /// 正文取不到时用浏览器进程跑脚本。还没做：写了也不管用，开机日志说一句。
+    pub render: bool,
+    /// 一个回合最多取几个网页。
+    pub pages_per_turn: usize,
+    /// 抽正文的进程的 Linux 用户：和运行时、别的进程都不同。
+    pub uid: u32,
+    pub memory_mb: u64,
+}
+
+impl Default for WebCfg {
+    fn default() -> Self {
+        WebCfg { render: false, pages_per_turn: 5, uid: 1070, memory_mb: 96 }
     }
 }
 

@@ -9,6 +9,8 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
+pub use reqwest::Url;
+
 /// 一个回答的内容最多这么大。登录页用不到这么多；再大的不取完，报错。
 pub const MAX_BODY: usize = 16 << 20;
 
@@ -28,6 +30,30 @@ pub enum Got {
     Data(Vec<u8>),
     Done,
     Error(String),
+}
+
+/// [`Web::get`] 取来的一个网页。不是 2xx 的没有内容。
+#[derive(Clone, Debug)]
+pub struct Page {
+    /// 跟着重定向最后到的地址。
+    pub url: String,
+    pub status: u16,
+    /// Content-Type。没写是空的。
+    pub kind: String,
+    pub body: Vec<u8>,
+    /// 后面还有，没取。
+    pub cut: bool,
+}
+
+/// 没取到的原因。
+#[derive(Clone, Debug)]
+pub enum No {
+    /// 不许去的地址。
+    Address(String),
+    /// 不要的那种内容。
+    Kind(String),
+    /// 没连上、断了、转来转去。名字指到不许的地方也在这里。
+    Net(String),
 }
 
 #[derive(Clone)]
@@ -211,29 +237,42 @@ impl Web {
         }
     }
 
+    /// 这个地址许不许去。只看写着的，名字指到哪要连的时候才知道。
+    pub fn may(&self, url: &str) -> Result<(), String> {
+        allowed(url, self.reach).map(|_| ())
+    }
+
     /// 取一个网页，跟着重定向走，最多 [`MAX_REDIRECTS`] 次，每次重新查去的地方。只用 GET。
-    /// 只交出最后那个回答，它的 `url` 是最后到的地址。
-    pub async fn follow(&self, url: &str, headers: &[(String, String)], mut on: impl FnMut(Got)) {
+    /// `wanted` 看 Content-Type 要不要，不要的不取内容。比 `max` 大的，后面的不取。
+    pub async fn get(&self, url: &str, headers: &[(String, String)], max: usize, wanted: fn(&str) -> bool) -> Result<Page, No> {
         let mut url = url.to_string();
         for _ in 0..=MAX_REDIRECTS {
+            allowed(&url, self.reach).map_err(No::Address)?;
             let f = Fetch { method: "GET".into(), url: url.clone(), headers: headers.to_vec(), body: vec![] };
-            let r = match self.open(f).await {
-                Ok(r) => r,
-                Err(e) => return on(Got::Error(e)),
-            };
-            let to = r.headers().get("location").and_then(|l| l.to_str().ok()).filter(|_| matches!(r.status().as_u16(), 301 | 302 | 303 | 307 | 308));
-            let Some(to) = to else {
-                if let Err(e) = pass(r, &mut on).await {
-                    on(Got::Error(e));
+            let mut r = self.open(f).await.map_err(No::Net)?;
+            let head = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+            if let Some(to) = head("location").filter(|_| matches!(r.status().as_u16(), 301 | 302 | 303 | 307 | 308)) {
+                url = r.url().join(&to).map_err(|e| No::Address(format!("bad address: {e}")))?.to_string();
+                continue;
+            }
+            let mut page = Page { url: r.url().to_string(), status: r.status().as_u16(), kind: head("content-type").unwrap_or_default(), body: vec![], cut: false };
+            if !(200..300).contains(&page.status) {
+                return Ok(page);
+            }
+            if !wanted(&page.kind) {
+                return Err(No::Kind(page.kind));
+            }
+            while let Some(chunk) = r.chunk().await.map_err(|e| No::Net(said(&e)))? {
+                let room = max - page.body.len();
+                page.body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                if chunk.len() > room {
+                    page.cut = true;
+                    break;
                 }
-                return;
-            };
-            url = match r.url().join(to) {
-                Ok(u) => u.to_string(),
-                Err(e) => return on(Got::Error(format!("bad address: {e}"))),
-            };
+            }
+            return Ok(page);
         }
-        on(Got::Error("too many redirects".into()));
+        Err(No::Net("too many redirects".into()))
     }
 
     async fn run(&self, f: Fetch, on: &mut impl FnMut(Got)) -> Result<(), String> {
@@ -414,14 +453,12 @@ mod tests {
         (port, hits)
     }
 
-    async fn follow(web: &Web, url: &str) -> Vec<Got> {
-        let mut seen = Vec::new();
-        web.follow(url, &[], |g| seen.push(g)).await;
-        seen
+    async fn follow(web: &Web, url: &str) -> Result<Page, No> {
+        web.get(url, &[], 100, |k| k != "image/png").await
     }
 
-    fn refused(got: &[Got], why: &str) -> bool {
-        matches!(got, [Got::Error(e)] if e.contains(why))
+    fn refused(got: &Result<Page, No>, why: &str) -> bool {
+        matches!(got, Err(No::Address(e) | No::Net(e)) if e.contains(why))
     }
 
     /// 名字指到局域网的，不连，而且说得出为什么。连的时候才查名字，所以真的走一遍。
@@ -441,7 +478,7 @@ mod tests {
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "一个都没连上");
         // 名字真的走了上面那张表：许本机的时候取得到。
         let test = Web::with(Outside { reach: Reach::PublicAndTest, names }).unwrap();
-        assert_eq!(follow(&test, &format!("http://me.evil.com:{port}/0")).await[1..], [Got::Data(b"page".to_vec()), Got::Done]);
+        assert_eq!(follow(&test, &format!("http://me.evil.com:{port}/0")).await.unwrap().body, b"page");
     }
 
     /// 重定向跟五次，只交出最后的回答；每次重新查，指到局域网、指到别的协议的就停。
@@ -451,14 +488,17 @@ mod tests {
         let names = [("lan.evil.com".to_string(), vec![v4("192.168.1.1")])].into();
         let web = Web::with(Outside { reach: Reach::PublicAndTest, names }).unwrap();
         let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
-        let got = follow(&web, &at("/5")).await;
-        assert!(matches!(&got[0], Got::Response { status: 200, url, .. } if *url == at("/0")), "{got:?}");
-        assert_eq!(got[1..], [Got::Data(b"page".to_vec()), Got::Done]);
+        let got = follow(&web, &at("/5")).await.unwrap();
+        assert_eq!((got.status, got.url, got.body, got.cut), (200, at("/0"), b"page".to_vec(), false));
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 6);
         assert!(refused(&follow(&web, &at("/6")).await, "too many redirects"));
         for (to, why) in [("http://192.168.1.1/", "not on the public internet"), ("http://lan.evil.com/", "not on the public internet"), ("//169.254.169.254/meta", "not on the public internet"), ("file:///etc/passwd", "scheme")] {
             let got = follow(&web, &at(&format!("/to?{to}"))).await;
             assert!(refused(&got, why), "{to}: {got:?}");
         }
+        // 比上限大的只取前面；不要的那种不取。
+        let got = web.get(&at("/0"), &[], 3, |_| true).await.unwrap();
+        assert_eq!((got.body, got.cut), (b"pag".to_vec(), true));
+        assert!(matches!(web.get(&at("/0"), &[], 3, |_| false).await, Err(No::Kind(_))));
     }
 }

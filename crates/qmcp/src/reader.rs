@@ -4,7 +4,8 @@
 //! 关在隔离的进程里（isolate.rs）。它没有网络，打不开设备上的文件，只从标准输入读、往标准输出写。
 //!
 //! 进来：一行 JSON（`type` 是 Content-Type，`url` 是网页的地址），后面是网页的字节。
-//! 出去：一行 JSON，`title`、`text`、`links`（`at` 是它在正文里第几个字、`name`、`url`）、`scripts`（网页里有没有脚本）。
+//! 出去：一行 JSON，`title`、`text`、`links`（`at` 是它在正文里第几个字、`name`、`url`）、`scripts`（网页里有没有脚本）、
+//! `controls`（按钮和输入框的名字：`button 登录`、`input 手机号`）。
 //!
 //! 不用排版，所以看不出样式表藏起来的字。只认写在标签上的：`hidden`、`aria-hidden`、`style` 里的 `display:none`。
 //! 每一步都是从头到尾走一遍，坏的网页也只花和大小成正比的时间。
@@ -18,6 +19,8 @@ const MAX_TEXT: usize = 400_000;
 /// 最多记几个链接、一个网址最长多少字节。
 const MAX_LINKS: usize = 2000;
 const MAX_URL: usize = 1000;
+/// 最多记几个按钮和输入框。
+const MAX_CONTROLS: usize = 50;
 /// 标签和字的段数、嵌套的层数。再多的不看。
 const MAX_ITEMS: usize = 400_000;
 const MAX_DEPTH: usize = 200;
@@ -45,7 +48,7 @@ pub fn read(kind: &str, url: &str, body: &[u8]) -> Value {
     };
     if !html {
         let plain: String = text.chars().filter(|c| matches!(c, '\n' | '\t') || visible(*c)).take(MAX_TEXT).collect();
-        return json!({ "title": "", "text": plain.trim(), "links": [], "scripts": false });
+        return json!({ "title": "", "text": plain.trim(), "links": [], "scripts": false, "controls": [] });
     }
     let doc = Doc::parse(&text);
     let base = Url::parse(url).ok();
@@ -55,7 +58,7 @@ pub fn read(kind: &str, url: &str, body: &[u8]) -> Value {
     };
     let (out, links) = doc.main_text(base.as_ref(), url);
     let links: Vec<Value> = links.into_iter().map(|l| json!({ "at": l.at, "name": l.name, "url": l.url })).collect();
-    json!({ "title": one_line(&doc.title), "text": out, "links": links, "scripts": doc.scripts })
+    json!({ "title": one_line(&doc.title), "text": out, "links": links, "scripts": doc.scripts, "controls": doc.controls() })
 }
 
 /// `text/html; charset=gbk` 里的 `text/html`。
@@ -98,7 +101,7 @@ fn one_line(s: &str) -> String {
 /// 认得的标签。别的标签当没有，里面的字照留。
 const TAGS: &[&str] = &[
     "a", "address", "article", "aside", "audio", "blockquote", "body", "br", "button", "canvas", "caption", "center", "datalist", "dd", "details", "dialog", "div", "dl", "dt", "embed", "fieldset",
-    "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "img", "legend", "li", "main", "math", "menu", "nav", "noembed", "noframes",
+    "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "img", "input", "legend", "li", "main", "math", "menu", "nav", "noembed", "noframes",
     "noscript", "object", "ol", "option", "p", "pre", "script", "section", "select", "span", "style", "summary", "svg", "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "title", "tr", "ul",
     "video",
 ];
@@ -109,7 +112,8 @@ const NEVER: &[&str] = &[
     "audio", "button", "canvas", "datalist", "dialog", "embed", "head", "iframe", "math", "noembed", "noframes", "object", "option", "script", "select", "style", "svg", "template", "textarea", "title", "video",
 ];
 /// 没有结束标签的。
-const VOID: &[&str] = &["br", "embed", "hr", "img"];
+/// `textarea` 里面的字在读到它时就跳过了。
+const VOID: &[&str] = &["br", "embed", "hr", "img", "input", "textarea"];
 /// 前后空一行的。
 const PARAS: &[&str] = &["article", "blockquote", "dl", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "main", "ol", "p", "pre", "section", "table", "ul"];
 /// 前后换一行的。
@@ -181,6 +185,7 @@ impl<'a> Doc<'a> {
                         match t {
                             "title" if d.title.is_empty() => d.title = entities(inner),
                             "script" => d.scripts = true,
+                            "textarea" => d.open(&mut open, t, attrs),
                             _ => {}
                         }
                         next += end;
@@ -277,6 +282,41 @@ impl<'a> Doc<'a> {
         }
     }
 
+    /// 看得见的按钮和输入框，有名字的，一样的只记一次。值不要：可能是人填的。
+    fn controls(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        let mut i = 0;
+        while i < self.items.len() && out.len() < MAX_CONTROLS {
+            let at = i;
+            i += 1;
+            let Item::Open { tag, attrs, hidden, end, .. } = &self.items[at] else { continue };
+            if *hidden {
+                i = (*end).max(at) + 1;
+                continue;
+            }
+            let named = |names: &[&str]| names.iter().filter_map(|n| attr(attrs, n)).map(|v| one_line(&v)).find(|v| !v.is_empty());
+            let (kind, name) = match *tag {
+                "button" => {
+                    let inner = || self.items[at..(*end).max(at)].iter().filter_map(|it| if let Item::Text(t) = it { Some(entities(t)) } else { None }).collect::<String>();
+                    i = (*end).max(at) + 1;
+                    ("button", named(&["aria-label"]).unwrap_or_else(|| one_line(&inner())))
+                }
+                "input" => match attr(attrs, "type").unwrap_or_default().to_ascii_lowercase().as_str() {
+                    "hidden" => continue,
+                    "submit" | "button" | "reset" => ("button", named(&["aria-label", "value"]).unwrap_or_default()),
+                    _ => ("input", named(&["aria-label", "placeholder", "title", "name"]).unwrap_or_default()),
+                },
+                "textarea" | "select" => ("input", named(&["aria-label", "placeholder", "title", "name"]).unwrap_or_default()),
+                _ => continue,
+            };
+            let one = format!("{kind} {}", name.chars().take(60).collect::<String>());
+            if !name.is_empty() && !out.contains(&one) {
+                out.push(one);
+            }
+        }
+        out
+    }
+
     /// 正文在哪：先看网页自己标的（`main`，或者只有一个 `article`），再看去掉导航、页脚的整页，再看整页。
     /// 前面的够长就用它，都不够长就用最长的。
     fn main_text(&self, base: Option<&Url>, page: &str) -> (String, Vec<Link>) {
@@ -351,7 +391,7 @@ impl<'a> Doc<'a> {
                         }
                         "a" => {
                             if let Some(h) = attr(attrs, "href") {
-                                link = Some((h, w.out.len(), w.chars, String::new()));
+                                link = Some((h, w.out.len(), w.chars, attr(attrs, "aria-label").unwrap_or_default()));
                             }
                         }
                         _ => {}
@@ -713,6 +753,18 @@ mod tests {
         assert_eq!(p["links"][0]["at"], 1);
         let based = html("<base href='https://c.com/x/'><a href=y>去</a>");
         assert_eq!(based["links"][0]["url"], "https://c.com/x/y");
+    }
+
+    /// 按钮和输入框：名字，不要值。藏起来的、没名字的、重复的不记。
+    #[test]
+    fn controls_are_listed_by_name() {
+        let p = html(
+            "<body><p>正文</p><form><input name=q placeholder='搜 什么' value=秘密><input type=hidden name=t><input type=submit value=搜索><select aria-label=城市><option>杭州</select>\
+             <textarea name=note>秘密</textarea></form><button>登 <b>录</b></button><button>登 录</button><button></button><div hidden><button>藏</button></div>\
+             <a href=/home aria-label=首页><svg></svg></a>",
+        );
+        assert_eq!(p["controls"], json!(["input 搜 什么", "button 搜索", "input 城市", "input note", "button 登 录"]));
+        assert_eq!((&p["text"], &p["links"][0]["name"]), (&json!("正文"), &json!("首页")));
     }
 
     /// 编码：Content-Type 写的、网页里写的、都没写的国标码。

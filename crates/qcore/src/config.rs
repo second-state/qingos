@@ -1453,7 +1453,7 @@ impl Default for BrowserCfg {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct WebCfg {
-    /// 正文取不到时用浏览器进程跑脚本。还没做：写了也不管用，开机日志说一句。
+    /// 正文取不到时用浏览器进程跑脚本。要配置也写了 `[browser]`，不然不管用，开机日志说一句。
     pub render: bool,
     /// 一个回合最多取几个网页。
     pub pages_per_turn: usize,

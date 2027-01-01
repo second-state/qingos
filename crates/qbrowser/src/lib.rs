@@ -24,12 +24,16 @@
 //! - `{"ev":"loaded","url":…,"status":…}` 一页连同它的样式和图都取完了
 //! - `{"ev":"input","kind":"text"|"password"|"number","value":…}` 人点了一个输入框：出键盘
 //! - `{"ev":"alert","text":…}` 页要说一句话
+//! - `{"ev":"shown","url":…,"status":…,"len":…}` 加页上看得见的内容（简单的 HTML）：只有读网页时有
+//!
+//! 读网页（`--read`，ADR 0092 第 7 条）：给系统 agent 开的那种。不画，也不取图、字体、声音、视频。
+//! 页静下来以后交一次 `shown`，就停在那里，等运行时关掉。
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
-use gloria::host::{Clock, Network, NetworkEvent, Request, RequestId};
+use gloria::host::{Clock, FixedText, TextHost, Network, NetworkEvent, Request, RequestId, ResourceKind};
 use gloria::input::TextInputKind;
 use gloria::navigate::PageEvent;
 use gloria::page::{Dialogs, Hosts, InputEvent, Key, Modifiers, Page, TouchPhase, Viewport};
@@ -58,6 +62,8 @@ pub enum Out {
     Loaded { url: String, status: u16 },
     Input { kind: &'static str, value: String },
     Alert(String),
+    /// 读网页：页静下来了，这是它看得见的内容。
+    Shown { url: String, status: u16, html: String },
 }
 
 type Outs = Rc<RefCell<Vec<Out>>>;
@@ -67,18 +73,34 @@ type Events = Rc<RefCell<VecDeque<(RequestId, NetworkEvent)>>>;
 struct Wire {
     out: Outs,
     events: Events,
+    /// 在取的有哪几个。
+    open: Open,
+    /// 读网页：图、字体、声音、视频不取。
+    read: bool,
 }
+
+type Open = Rc<RefCell<HashSet<u32>>>;
 
 impl Network for Wire {
     fn start(&mut self, id: RequestId, request: Request) {
+        if self.read && !matches!(request.kind, ResourceKind::Document | ResourceKind::StyleSheet | ResourceKind::Script | ResourceKind::Other) {
+            self.events.borrow_mut().push_back((id, NetworkEvent::Error("not loaded in reading mode".into())));
+            return;
+        }
+        self.open.borrow_mut().insert(id.0);
         self.out.borrow_mut().push(Out::Fetch { id: id.0, request });
     }
     fn cancel(&mut self, id: RequestId) {
         self.events.borrow_mut().retain(|(i, _)| *i != id);
+        self.open.borrow_mut().remove(&id.0);
         self.out.borrow_mut().push(Out::Cancel(id.0));
     }
     fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
-        self.events.borrow_mut().pop_front()
+        let got = self.events.borrow_mut().pop_front();
+        if let Some((id, NetworkEvent::Done | NetworkEvent::Error(_))) = &got {
+            self.open.borrow_mut().remove(&id.0);
+        }
+        got
     }
 }
 
@@ -136,9 +158,37 @@ const HISTORY: usize = 4 << 20;
 /// IndexedDB，所有来源一起（引擎的默认是 256 MiB）。只在内存里，页关了就没了。
 const DATABASES: usize = 8 << 20;
 
+/// 读网页：页静下来没有。页没有一个「做完了」的信号，所以隔一会看一次内容，不变了、也没有在取的，就算做完。
+struct Reading {
+    /// 页连同它的脚本取完了。
+    loaded: bool,
+    /// 上次看到的内容，从什么时候起没变过，上次是什么时候看的（毫秒）。
+    html: String,
+    since: f64,
+    looked: f64,
+}
+
+/// 隔多久看一次内容。
+const LOOK_MS: f64 = 250.0;
+/// 没有在取的，内容这么久不变就交。内容很少时多等一会：多半还在「加载中」。
+const QUIET_MS: f64 = 500.0;
+const QUIET_FEW_MS: f64 = 2000.0;
+const FEW: usize = 1000;
+/// 一直有在取的（等消息的长连接），内容这么久不变也交。
+const QUIET_BUSY_MS: f64 = 3000.0;
+/// 从进程起来算，到这时有什么交什么。运行时等 20 秒。
+const READ_MS: f64 = 17_000.0;
+/// 内容最多多少字节。
+const SHOWN: usize = 1 << 20;
+/// 读网页时当自己是多大的屏。宽的是给电脑看的样子，内容最全；很高是为了滚到才取的也取。
+const READ_VIEW: Viewport = Viewport { width: 1280.0, height: 4000.0, device_pixel_ratio: 1.0 };
+
 pub struct Browser {
     page: Page,
-    text: SharedText,
+    /// 画页要的。读网页时不画，没有。
+    text: Option<SharedText>,
+    open: Open,
+    reading: Option<Reading>,
     out: Outs,
     events: Events,
     clock: Since,
@@ -181,12 +231,31 @@ impl Browser {
     /// `fonts` 是字体文件或放字体的目录。`en` 是英文界面。
     /// 取不到系统的随机数就不开页：页拿它做会话号，不能是猜得到的。
     pub fn new(fonts: &[String], en: bool) -> std::io::Result<Browser> {
+        let text = SharedText::new(text_host(fonts));
+        let mut b = Browser::with(Box::new(text.clone()), en, false)?;
+        b.text = Some(text);
+        // 有触摸屏，只报一个手指。要在开第一页以前说：页照它决定听触摸还是听鼠标。
+        b.page.set_touch_points(1);
+        Ok(b)
+    }
+
+    /// 读网页用的。不载入字体：每个字算一样宽，读文字够用。`agent` 是 User-Agent。
+    pub fn reader(agent: &str, en: bool) -> std::io::Result<Browser> {
+        let mut b = Browser::with(Box::new(FixedText::new()), en, true)?;
+        b.page.settings_mut().user_agent = agent.into();
+        b.page.set_viewport(READ_VIEW);
+        b.reading = Some(Reading { loaded: false, html: String::new(), since: 0.0, looked: 0.0 });
+        Ok(b)
+    }
+
+    fn with(text: Box<dyn TextHost>, en: bool, read: bool) -> std::io::Result<Browser> {
         let entropy = gloria_ref::OsEntropy::new()?;
         let out: Outs = Rc::default();
         let events: Events = Rc::default();
         let clock = Since(std::time::Instant::now());
-        let text = SharedText::new(text_host(fonts));
-        let hosts = Hosts::new(Box::new(text.clone()), Box::new(Wire { out: out.clone(), events: events.clone() }), Box::new(clock), Box::new(entropy));
+        let open: Open = Rc::default();
+        let wire = Wire { out: out.clone(), events: events.clone(), open: open.clone(), read };
+        let hosts = Hosts::new(text, Box::new(wire), Box::new(clock), Box::new(entropy));
         let mut page = Page::new(hosts, Viewport { width: 480.0, height: 320.0, device_pixel_ratio: 1.0 });
         page.set_engine_setup(gloria_ref::engine_setup());
         page.set_dialogs(Box::new(Says(out.clone())));
@@ -202,10 +271,8 @@ impl Browser {
         page.set_frame_limit(FRAMES);
         page.set_history_limit(HISTORY);
         page.databases().set_limit(DATABASES);
-        // 有触摸屏，只报一个手指。要在开第一页以前说：页照它决定听触摸还是听鼠标。
-        page.set_touch_points(1);
         page.settings_mut().accept_language = if en { "en".into() } else { "zh-CN,zh;q=0.9,en;q=0.8".into() };
-        Ok(Browser { page, text, out, events, clock, scale: 1.0, sized: false, dirty: false, tapped: false, status: 0, last: Default::default(), full: false })
+        Ok(Browser { page, text: None, open, reading: None, out, events, clock, scale: 1.0, sized: false, dirty: false, tapped: false, status: 0, last: Default::default(), full: false })
     }
 
     /// 告诉引擎这个线程还有多少栈能用：嵌套太深的页到了这个数就停，不把栈写穿。在线程开头调。
@@ -267,8 +334,16 @@ impl Browser {
         for e in self.page.take_events() {
             match e {
                 PageEvent::NavigationCommitted { status, .. } => self.status = status,
-                PageEvent::LoadFinished { url } => self.out.borrow_mut().push(Out::Loaded { url, status: self.status }),
-                PageEvent::LoadFailed { url, .. } => self.out.borrow_mut().push(Out::Loaded { url, status: 0 }),
+                PageEvent::NavigationStarted { .. } => self.load(false),
+                PageEvent::LoadFinished { url } => {
+                    self.load(true);
+                    self.out.borrow_mut().push(Out::Loaded { url, status: self.status })
+                }
+                PageEvent::LoadFailed { url, .. } => {
+                    self.load(true);
+                    self.status = 0;
+                    self.out.borrow_mut().push(Out::Loaded { url, status: 0 })
+                }
                 // 图片放不下是另一个事件（`ImageOutOfMemory`）：页还能用，不停它。
                 PageEvent::OutOfMemory { .. } => self.full = true,
                 _ => {}
@@ -295,14 +370,49 @@ impl Browser {
                 self.out.borrow_mut().push(Out::Input { kind, value: s.value });
             }
         }
-        if paint && self.sized {
-            let pix = gloria_ref::render_page(&self.page, &self.text);
+        if let Some(text) = self.text.as_ref().filter(|_| paint && self.sized) {
+            let pix = gloria_ref::render_page(&self.page, text);
             self.out.borrow_mut().push(Out::Frame { w: pix.width(), h: pix.height(), rgba: pix.take() });
         }
+        self.look();
         // worker 的一件事跑到一半停着：马上接着跑，不等。
         let least = if self.page.has_suspended_task() { 1.0 } else { MIN_WAIT_MS };
         let wait = pump.next_timer.map(|t| (t - self.clock.now()).max(least));
+        // 读网页时隔一会看一次，页自己没有定时器也看。
+        let wait = if self.reading.is_some() { Some(wait.unwrap_or(LOOK_MS).min(LOOK_MS)) } else { wait };
         (std::mem::take(&mut *self.out.borrow_mut()), wait)
+    }
+
+    fn load(&mut self, done: bool) {
+        if let Some(r) = &mut self.reading {
+            r.loaded = done;
+        }
+    }
+
+    /// 读网页：看一次内容，静下来了就交出去。
+    fn look(&mut self) {
+        let now = self.clock.now();
+        let Some(r) = &mut self.reading else { return };
+        let late = now >= READ_MS;
+        if !late && (!r.loaded || now - r.looked < LOOK_MS) {
+            return;
+        }
+        r.looked = now;
+        let html = self.page.shown_html(SHOWN).html;
+        if html != r.html {
+            (r.html, r.since) = (html, now);
+        }
+        let quiet = match (self.open.borrow().is_empty(), r.html.len() < FEW) {
+            (true, false) => QUIET_MS,
+            (true, true) => QUIET_FEW_MS,
+            (false, _) => QUIET_BUSY_MS,
+        };
+        if late || now - r.since >= quiet {
+            let title = self.page.title().replace('&', "&amp;").replace('<', "&lt;");
+            let html = format!("<title>{title}</title>{}", std::mem::take(&mut r.html));
+            self.reading = None;
+            self.out.borrow_mut().push(Out::Shown { url: self.page.url().to_string(), status: self.status, html });
+        }
     }
 
     /// 页把堆用满了。这一页自己好不了（引擎留着它占的内存）：进程该退出，让人关掉重来。
@@ -402,6 +512,7 @@ pub fn encode(m: Out) -> (Value, Vec<u8>) {
         Out::Loaded { url, status } => (json!({ "ev": "loaded", "url": url, "status": status }), Vec::new()),
         Out::Input { kind, value } => (json!({ "ev": "input", "kind": kind, "value": value }), Vec::new()),
         Out::Alert(text) => (json!({ "ev": "alert", "text": text }), Vec::new()),
+        Out::Shown { url, status, html } => (json!({ "ev": "shown", "url": url, "status": status, "len": html.len() }), html.into_bytes()),
     }
 }
 

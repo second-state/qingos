@@ -125,6 +125,8 @@ fn seen(h: WebHandle, running: Arc<Mutex<Option<Browser>>>) -> Arc<dyn Fn(Seen) 
             println!("[browser] page loaded: {} ({status})", host_of(&url));
             recheck(h.clone(), running.clone());
         }
+        // 读网页的才有。
+        Seen::Shown(_) => {}
         Seen::Gone(why) => {
             println!("[browser] {why}");
             running.lock().unwrap().take();

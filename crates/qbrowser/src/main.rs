@@ -1,12 +1,13 @@
 //! 浏览器进程（ADR 0079）。运行时起它，在标准输入、标准输出上和它说话（消息见库的说明）。
 //!
 //!   qbrowser --font <字体文件或目录> [--font …] [--en]
+//!   qbrowser --read <User-Agent> [--en]                 读网页：交一次内容就停下
 
 use std::io::{BufRead, Read, Write};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use qbrowser::{decode, encode, Browser, In};
+use qbrowser::{decode, encode, Browser, In, Out};
 use serde_json::Value;
 
 /// 跑页的线程的栈。
@@ -15,13 +16,15 @@ const STACK: usize = 16 << 20;
 fn main() {
     let mut fonts = Vec::new();
     let mut en = false;
+    let mut read = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--font" => fonts.extend(args.next()),
             "--en" => en = true,
+            "--read" => read = args.next(),
             _ => {
-                eprintln!("usage: qbrowser --font <font file or directory> [--font …] [--en]");
+                eprintln!("usage: qbrowser --font <font file or directory> [--font …] [--en] | --read <User-Agent> [--en]");
                 std::process::exit(2);
             }
         }
@@ -51,7 +54,7 @@ fn main() {
 
     // 页在自己的线程里跑：栈给足 16 MB，留 1 MB 不让引擎用。
     let page = std::thread::Builder::new().stack_size(STACK).spawn(move || {
-        let mut browser = match Browser::new(&fonts, en) {
+        let mut browser = match read.as_ref().map_or_else(|| Browser::new(&fonts, en), |agent| Browser::reader(agent, en)) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("cannot get random numbers from the system: {e}");
@@ -88,8 +91,14 @@ fn main() {
             let (outs, next) = browser.step();
             wait = next;
             for m in outs {
+                let last = matches!(m, Out::Shown { .. });
                 let (head, body) = encode(m);
                 if say(head, &body).is_err() {
+                    return;
+                }
+                if last {
+                    // 页不再动。等运行时关掉：它先看这个进程用了多少内存。
+                    while rx.recv().is_ok() {}
                     return;
                 }
             }

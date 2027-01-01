@@ -301,7 +301,7 @@ impl Mind {
                     self.bus.emit(Event::Calling { tool: call.name.clone(), args: call.args.clone() });
                 }
                 let called_at = std::time::Instant::now();
-                let done = hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await;
+                let done = hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &rec.seen(), &mut turn).await;
                 let ms = Some(called_at.elapsed().as_millis() as u64);
                 match done {
                     Call::Result(content) => result(messages, rec, call, content, ms),

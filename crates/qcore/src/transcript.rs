@@ -417,6 +417,12 @@ impl Transcript {
         &self.key
     }
 
+    /// 这个会话见过的网页和网址（ADR 0092）。不属于对话的回合（事件、命令词）什么都没见过。
+    pub fn seen(&self) -> crate::web::Seen {
+        let Some(slot) = &self.live else { return Default::default() };
+        slot.lock().unwrap().as_ref().map(|l| crate::web::Seen::of(&l.lines)).unwrap_or_default()
+    }
+
     /// 一行。字符串值都过一遍替换。
     pub fn line(&mut self, mut v: Value) {
         if self.file.is_none() && self.live.is_none() {

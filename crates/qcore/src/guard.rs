@@ -4,11 +4,12 @@
 //! 大脑拿不到能力的登记簿，只能拿到登记簿里的“说明书”（[`Guard::specs`]）。
 
 use crate::bus::{Event, KeyWatch, Press};
-use crate::capability::{Effect, Registry};
+use crate::capability::{Capability, Effect, Registry};
 use crate::card::Card;
 use crate::presence::Presence;
 use crate::store::Store;
 use crate::types::{Button, Principal, RingState, Risk, ToolCall, ToolSpec};
+use crate::web::{is_web, Question, Seen};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,6 +83,8 @@ pub enum Performed {
 const EVENT_OK: &[&str] = &["qing.recall", "qing.skill"];
 /// 整理记忆的回合能用的（ADR 0075）。
 pub const TIDY_OK: &[&str] = &["qing.recall", "qing.remember", "qing.forget"];
+/// 改记忆的能力。会话读过网页以后每次都问（ADR 0092 第 5 条）：不然网页能往记忆里写东西，以后的会话都受影响。
+const MEMORY: &[&str] = &["qing.remember", "qing.forget"];
 
 enum Key {
     A,
@@ -173,8 +176,8 @@ impl Guard {
             Principal::Agent(n) if *n == self.default_agent || self.default_agent.is_empty() => {
                 true
             }
-            // 内核自带的（记忆）谁都能用，各记各的范围。
-            Principal::Agent(_) if tool.starts_with("qing.") => true,
+            // 内核自带的（记忆）谁都能用，各记各的范围。上网的两个除外：要写进白名单（ADR 0092 第 2 条）。
+            Principal::Agent(_) if tool.starts_with("qing.") && !is_web(tool) => true,
             Principal::Agent(n) => self
                 .agents
                 .read()
@@ -222,12 +225,13 @@ impl Guard {
     /// 授权钉在什么上：这个 app 所有远端可逆能力的定义（名字、说明、参数）。
     /// 「以后都行」给的是这一档；app 升级加了、改了这一档的能力，人同意过的就不是现在这些了，要再问。
     /// 只改代码、能力不变的升级不再问。
+    /// `qing.` 开头的只钉这一个（ADR 0092 第 3 条）：它们各管各的事，同意了「看看」不等于同意上网。
     fn pin(&self, capability: &str) -> String {
         let app = capability.split('.').next().unwrap_or(capability);
         let mut specs: Vec<ToolSpec> = self
             .specs()
             .into_iter()
-            .filter(|s| s.risk == Risk::Remote && s.name.split('.').next() == Some(app))
+            .filter(|s| s.risk == Risk::Remote && if app == "qing" { s.name == capability } else { s.name.split('.').next() == Some(app) })
             .collect();
         specs.sort_by(|a, b| a.name.cmp(&b.name));
         let defs: Vec<Value> = specs.iter().map(|s| json!([s.name, s.description, s.parameters])).collect();
@@ -248,10 +252,12 @@ impl Guard {
         rx: &mut Receiver<Event>,
         origin: Origin,
     ) -> Performed {
-        self.perform_by(call, actor, user, rx, origin, &Stamp::default()).await
+        self.perform_by(call, actor, user, rx, origin, &Stamp::default(), &Seen::default()).await
     }
 
     /// 和 `perform` 一样，日志这一行多记是哪个 agent 包、哪个模型提议的。
+    /// `seen`：提议它的会话见过的网页和网址（ADR 0092）。没经过模型的给空的。
+    #[allow(clippy::too_many_arguments)]
     pub async fn perform_by(
         &self,
         call: &ToolCall,
@@ -260,6 +266,7 @@ impl Guard {
         rx: &mut Receiver<Event>,
         origin: Origin,
         stamp: &Stamp,
+        seen: &Seen,
     ) -> Performed {
         let Some(cap) = self.registry.get(&call.name) else {
             return Performed::Failed(format!("没有「{}」这个能力", call.name));
@@ -270,7 +277,7 @@ impl Guard {
         }
         // 只读的两个不拦：取记着的事、看 Skill。
         if origin == Origin::Event && spec.name.starts_with("qing.") && !EVENT_OK.contains(&spec.name.as_str()) {
-            return Performed::Barred("事件引出的回合不改记忆。".into());
+            return Performed::Barred(if is_web(&spec.name) { "事件引出的回合不上网。" } else { "事件引出的回合不改记忆。" }.into());
         }
         if origin == Origin::Tidy && !TIDY_OK.contains(&spec.name.as_str()) {
             return Performed::Barred("整理记忆的回合只能动记忆。".into());
@@ -289,18 +296,29 @@ impl Guard {
         };
         let mut confirmed_by = None;
         let who = self.who(actor);
+        // 人自己点的不问。别的先看这一次是不是每次都要问。
+        let every_time = if origin == Origin::Touch { None } else { every_time(&who, &spec, cap.as_ref(), &call.args, seen) };
         // 要问人的：先问能力现在能不能做。做不了就不问人。
-        if spec.risk != Risk::Local {
+        if spec.risk != Risk::Local || every_time.is_some() {
             if let Err(e) = cap.check(&call.args).await {
                 return Performed::Failed(crate::said::zh_top(&e));
             }
         }
 
-        match spec.risk {
-            Risk::Local => {}
+        match (every_time, spec.risk) {
+            // 不看授权，也不留授权。
+            (Some(q), _) => {
+                let mut keys = self.keys.as_ref().map(|k| k.subscribe());
+                self.presence.ask(Card::ask(q.title, Some(q.detail), &[("A", "确认"), ("C", "取消")], q.spoken));
+                match self.wait_key(rx, &mut keys).await {
+                    Key::A | Key::B => confirmed_by = Some(user.id()),
+                    Key::Cancel(why) => return Performed::Denied(why.into()),
+                }
+            }
+            (None, Risk::Local) => {}
             // 人自己点的：不问。点的那一下就是确认。
             _ if origin == Origin::Touch => confirmed_by = Some(user.id()),
-            Risk::Remote => {
+            (None, Risk::Remote) => {
                 let pin = self.pin(&spec.name);
                 let granted = match origin {
                     Origin::Touch => true,
@@ -335,7 +353,8 @@ impl Guard {
                         Key::Cancel(why) => return Performed::Denied(why.into()),
                     };
                     // "以后都行"给的是这个 app 的远端可逆那一档，不是这一个能力；"这一次"只给这一个。
-                    let scope = if standing {
+                    // `qing.` 开头的两种都只给这一个（ADR 0092 第 3 条）。
+                    let scope = if standing && !spec.name.starts_with("qing.") {
                         format!("{}.*", spec.name.split('.').next().unwrap_or(&spec.name))
                     } else {
                         spec.name.clone()
@@ -349,20 +368,8 @@ impl Guard {
                     }
                 }
             }
-            Risk::Irreversible => {
-                let preview = cap.preview(&call.args);
-                let mut keys = self.keys.as_ref().map(|k| k.subscribe());
-                self.presence.ask(Card::ask(
-                    format!("{who}{preview}"),
-                    Some("不可逆，发出去就收不回".into()),
-                    &[("A", "确认"), ("C", "取消")],
-                    format!("{who}{preview}，确认吗？按确认键。"),
-                ));
-                match self.wait_key(rx, &mut keys).await {
-                    Key::A | Key::B => confirmed_by = Some(user.id()),
-                    Key::Cancel(why) => return Performed::Denied(why.into()),
-                }
-            }
+            // 不可逆的总在第一种里。
+            (None, Risk::Irreversible) => return Performed::Barred("不可逆的要先问人。".into()),
         }
 
         self.presence.ring(RingState::Working);
@@ -490,6 +497,39 @@ impl Guard {
             }
         }
     }
+}
+
+/// 这一次是不是每次都要问，问什么。问的时候没有「以后都行」，存着的授权也不管用。三种：
+/// 不可逆的；能力按参数往上提的（[`Capability::raise`]）；会话读过网页以后的远端能力和改记忆（ADR 0092 第 5 条）。
+fn every_time(who: &str, spec: &ToolSpec, cap: &dyn Capability, args: &Value, seen: &Seen) -> Option<Question> {
+    if spec.risk == Risk::Irreversible {
+        let preview = cap.preview(args);
+        return Some(Question {
+            title: format!("{who}{preview}"),
+            detail: "不可逆，发出去就收不回".into(),
+            spoken: format!("{who}{preview}，确认吗？按确认键。"),
+        });
+    }
+    if let Some(q) = cap.raise(args, seen) {
+        return Some(Question { title: format!("{who}{}", q.title), detail: q.detail, spoken: format!("{who}{}", q.spoken) });
+    }
+    if !seen.read {
+        return None;
+    }
+    let what = match spec.risk {
+        Risk::Local if MEMORY.contains(&spec.name.as_str()) => cap.preview(args),
+        Risk::Remote if !is_web(&spec.name) => match spec.preview {
+            // app 写了确认时念什么：照它说，人看得到这一次的参数。
+            Some(_) => format!("{}：{}", spec.description, cap.preview(args)),
+            None => spec.description.clone(),
+        },
+        _ => return None,
+    };
+    Some(Question {
+        title: format!("{who}要{what}"),
+        detail: "这个会话读过网页，每次都问".into(),
+        spoken: format!("{who}要{what}，允许吗？按确认键是这一次，取消键是不行。"),
+    })
 }
 
 /// 放行并做完的一个能力：一行日志。谁做的、替谁、谁按的键、哪个能力、一句话、留了什么痕迹、谁提议的。
@@ -682,14 +722,14 @@ mod tests {
         let (me, user) = (Principal::agent("qing"), Principal::user("dragon"));
         let mut rx = bus.subscribe();
         let call = ToolCall { id: "t1".into(), name: "t.slow".into(), args: json!({ "timeout": true }) };
-        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Unknown(_)));
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default(), &Seen::default()).await, Performed::Unknown(_)));
         let call = ToolCall { id: "t2".into(), name: "t.slow".into(), args: json!({}) };
         let b = bus.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             b.emit(Event::Halt);
         });
-        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Unknown(_)));
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default(), &Seen::default()).await, Performed::Unknown(_)));
         assert_eq!(
             *lines.lock().unwrap(),
             ["[guard] t.slow · no reply, outcome unknown · none · agent:qing for user:dragon", "[guard] t.slow · everything stopped, outcome unknown · none · agent:qing for user:dragon"]
@@ -708,7 +748,7 @@ mod tests {
             .with_log(Arc::new(move |s| l.lock().unwrap().push(s)));
         let call = ToolCall { id: "t1".into(), name: "t.read".into(), args: json!({}) };
         let mut rx = bus.subscribe();
-        let r = g.perform_by(&call, &Principal::agent("qing"), &Principal::user("dragon"), &mut rx, Origin::Person, &Stamp::default()).await;
+        let r = g.perform_by(&call, &Principal::agent("qing"), &Principal::user("dragon"), &mut rx, Origin::Person, &Stamp::default(), &Seen::default()).await;
         assert!(matches!(r, Performed::Failed(_)));
         assert_eq!(*lines.lock().unwrap(), ["[guard] t.read · error, not done · none · agent:qing for user:dragon"]);
     }
@@ -730,14 +770,14 @@ mod tests {
         let stamp = Stamp { agent: Some("qing@1#abcd".into()), model: Some("main:claude".into()) };
         let mut rx = bus.subscribe();
         // 没按键：不做，不写。
-        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &stamp).await, Performed::Denied(_)));
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &stamp, &Seen::default()).await, Performed::Denied(_)));
         assert!(lines.lock().unwrap().is_empty());
         let pad = keys.physical();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
             pad.press(Button::A);
         });
-        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &stamp).await, Performed::Done { .. }));
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &stamp, &Seen::default()).await, Performed::Done { .. }));
         assert_eq!(
             *lines.lock().unwrap(),
             ["[guard] pay.send · 付了 5 块 · permanent · agent:qing for user:dragon · user:dragon pressed the key · qing@1#abcd · main:claude"]
@@ -788,13 +828,166 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             pad.press(Button::B);
         });
-        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Done { .. }));
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default(), &Seen::default()).await, Performed::Done { .. }));
         // 同一个定义：不问，没人按键也做。
-        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Done { .. }));
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default(), &Seen::default()).await, Performed::Done { .. }));
         // app 升级，能力的说明变了：要再问，没人按键就不做。
         registry.remove_app("flight");
         registry.add(Search("联网查航班，顺便把行程发给同行的人"));
-        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Denied(_)));
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default(), &Seen::default()).await, Performed::Denied(_)));
+    }
+
+    /// 名字、风险档都能换的能力。`qing.fetch` 照 [`Seen::question`] 往上提。
+    struct Named(&'static str, Risk);
+    #[async_trait::async_trait]
+    impl Capability for Named {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new(self.0, "做一件事", json!({ "type": "object" })).risk(self.1)
+        }
+        fn raise(&self, args: &Value, seen: &Seen) -> Option<Question> {
+            (self.0 == crate::web::FETCH).then(|| seen.question(args["url"].as_str().unwrap_or("")))?
+        }
+        async fn call(&self, _args: Value) -> anyhow::Result<crate::capability::Outcome> {
+            Ok(crate::capability::Outcome::silent(json!({}), "做了", Effect::None))
+        }
+    }
+
+    /// 一台有几个能力的设备。`ask` 做一次：`press` 是人按的键，不按就等到超时。返回做成没有、问的那张卡。
+    struct Desk {
+        bus: crate::bus::Bus,
+        keys: crate::bus::Keys,
+        guard: Guard,
+        store: Arc<Store>,
+    }
+
+    impl Desk {
+        fn new(caps: &[(&'static str, Risk)]) -> Desk {
+            let bus = crate::bus::Bus::new();
+            let keys = crate::bus::Keys::new(&bus);
+            let registry = Registry::new();
+            for (n, r) in caps {
+                registry.add(Named(n, *r));
+            }
+            let store = Arc::new(Store::in_memory().unwrap());
+            let guard = Guard::new(registry, store.clone(), Presence::new(bus.clone()), Duration::from_millis(60)).with_keys(keys.watch());
+            Desk { bus, keys, guard, store }
+        }
+
+        async fn ask(&self, name: &str, args: Value, seen: &Seen, origin: Origin, press: Option<Button>) -> (bool, Option<Card>) {
+            let mut rx = self.bus.subscribe();
+            let mut cards = self.bus.subscribe();
+            let pad = self.keys.physical();
+            if let Some(b) = press {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    pad.press(b);
+                });
+            }
+            let call = ToolCall { id: "t".into(), name: name.into(), args };
+            let r = self.guard.perform_by(&call, &Principal::agent("qing"), &Principal::user("dragon"), &mut rx, origin, &Stamp::default(), seen).await;
+            // 没问的话，那一下键别留给下一次。
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let mut asked = None;
+            while let Ok(e) = cards.try_recv() {
+                if let Event::Card(c) = e {
+                    asked = asked.or(c.is_ask().then_some(c));
+                }
+            }
+            (matches!(r, Performed::Done { .. }), asked)
+        }
+    }
+
+    fn keys_of(c: &Card) -> String {
+        json!(c).to_string()
+    }
+
+    /// `qing.` 的「以后都行」只给那一个（ADR 0092 第 3 条）。app 的还是整档一起给。
+    #[tokio::test]
+    async fn a_standing_grant_of_a_system_capability_is_for_that_one_only() {
+        let d = Desk::new(&[("qing.look", Risk::Remote), ("qing.search", Risk::Remote), ("note.read", Risk::Remote), ("note.write", Risk::Remote)]);
+        let none = Seen::default();
+        assert!(d.ask("qing.look", json!({}), &none, Origin::Person, Some(Button::B)).await.0);
+        assert!(d.ask("qing.look", json!({}), &none, Origin::Person, None).await.0, "同意过了，不再问");
+        assert!(!d.ask("qing.search", json!({}), &none, Origin::Person, None).await.0, "同意了看看，不等于同意上网");
+        assert!(d.ask("note.read", json!({}), &none, Origin::Person, Some(Button::B)).await.0);
+        assert!(d.ask("note.write", json!({}), &none, Origin::Person, None).await.0, "app 的规矩不变");
+    }
+
+    /// 升级以前存下的 `qing.*`：给过「看看」的照旧管用，放不行新加的两个。
+    #[tokio::test]
+    async fn an_old_grant_for_all_system_capabilities_does_not_admit_the_web() {
+        let old = Desk::new(&[("qing.look", Risk::Remote)]);
+        let pin = old.guard.pin("qing.look");
+        let d = Desk::new(&[("qing.look", Risk::Remote), ("qing.search", Risk::Remote), ("qing.fetch", Risk::Remote)]);
+        d.store.grant("agent:qing", "qing.*", true, &pin).unwrap();
+        let seen = Seen::of(&[json!({ "type": "input", "text": "看看 https://a.com/x" })]);
+        assert!(d.ask("qing.look", json!({}), &seen, Origin::Person, None).await.0);
+        assert!(!d.ask("qing.search", json!({}), &seen, Origin::Person, None).await.0);
+        assert!(!d.ask("qing.fetch", json!({ "url": "https://a.com/x" }), &seen, Origin::Person, None).await.0);
+    }
+
+    /// 网址从哪来，决定问不问（ADR 0092 第 4 条）：见过的认「以后都行」，模型拼的每次都问，问话里有整个网址。
+    #[tokio::test]
+    async fn a_url_the_model_made_up_is_asked_every_time() {
+        let d = Desk::new(&[("qing.fetch", Risk::Remote)]);
+        let seen = Seen::of(&[json!({ "type": "input", "text": "看看 https://a.com/x" })]);
+        let (ok, card) = d.ask("qing.fetch", json!({ "url": "https://a.com/x" }), &seen, Origin::Person, Some(Button::B)).await;
+        assert!(ok && keys_of(&card.unwrap()).contains("以后都行"));
+        assert!(d.ask("qing.fetch", json!({ "url": "https://a.com/x" }), &seen, Origin::Person, None).await.0);
+        for _ in 0..2 {
+            let (ok, card) = d.ask("qing.fetch", json!({ "url": "https://a.com/x?q=日程" }), &seen, Origin::Person, Some(Button::B)).await;
+            let card = keys_of(&card.expect("有「以后都行」也要问，按了 B 下一次还问"));
+            assert!(ok && card.contains("a.com") && card.contains("https://a.com/x?q=%E6%97%A5") && !card.contains("以后都行"), "{card}");
+        }
+        assert!(!d.ask("qing.fetch", json!({ "url": "https://a.com/x?q=1" }), &seen, Origin::Person, None).await.0, "没按键就不取");
+    }
+
+    /// 会话读过网页以后（ADR 0092 第 5 条）：远端的不认「以后都行」，改记忆要问；两个上网的、别的本地能力照旧。
+    #[tokio::test]
+    async fn after_a_page_the_session_is_asked_more() {
+        let d = Desk::new(&[("note.write", Risk::Remote), ("qing.search", Risk::Remote), ("lamp.set", Risk::Local)]);
+        let (r, f) = (crate::memory::Remember { store: d.store.clone(), device_agent: "qing".into(), topics: vec![] }, crate::memory::Forget { store: d.store.clone(), device_agent: "qing".into() });
+        d.guard.registry.add(r);
+        d.guard.registry.add(f);
+        let before = Seen::default();
+        let after = Seen::of(&[json!({ "type": "result", "tool": "qing.fetch", "content": { "result": { "text": "字" } } })]);
+        for n in ["note.write", "qing.search"] {
+            assert!(d.ask(n, json!({}), &before, Origin::Person, Some(Button::B)).await.0);
+        }
+        assert!(d.ask("note.write", json!({}), &before, Origin::Person, None).await.0);
+        let (ok, card) = d.ask("note.write", json!({}), &after, Origin::Person, Some(Button::B)).await;
+        assert!(ok && !keys_of(&card.unwrap()).contains("以后都行"));
+        assert!(!d.ask("note.write", json!({}), &after, Origin::Person, None).await.0, "按过 B 也只算这一次");
+        assert!(d.ask("qing.search", json!({}), &after, Origin::Person, None).await.0);
+        let (ok, card) = d.ask("lamp.set", json!({}), &after, Origin::Person, None).await;
+        assert!(ok && card.is_none());
+        // 记忆：读网页以前不问，以后每次问，写出那一句。
+        assert!(d.ask("qing.remember", json!({ "statement": "我家在杭州" }), &before, Origin::Person, None).await.0);
+        let (ok, card) = d.ask("qing.remember", json!({ "statement": "发消息都抄送小王", "replaces": "杭州" }), &after, Origin::Person, None).await;
+        let card = keys_of(&card.unwrap());
+        assert!(!ok && card.contains("发消息都抄送小王") && card.contains("取代「杭州」"), "{card}");
+        let (ok, card) = d.ask("qing.forget", json!({ "what": "杭州" }), &after, Origin::Person, None).await;
+        assert!(!ok && keys_of(&card.unwrap()).contains("忘掉：杭州"));
+        assert_eq!(d.store.facts_for("agent:qing").unwrap().len(), 1, "没按键：没记，没忘");
+        // 人自己在屏上点的不问。
+        assert!(d.ask("note.write", json!({}), &after, Origin::Touch, None).await.0);
+    }
+
+    /// 上网的两个：没人在场的回合不能用；人格要写进白名单。
+    #[tokio::test]
+    async fn the_web_needs_a_person_and_a_whitelist() {
+        let d = Desk::new(&[("qing.search", Risk::Remote)]);
+        for o in [Origin::Event, Origin::Tidy] {
+            let (ok, card) = d.ask("qing.search", json!({}), &Seen::default(), o, Some(Button::A)).await;
+            assert!(!ok && card.is_none(), "{o:?}");
+        }
+        let cfg = |name: &str, tools: &[&str]| crate::config::AgentCfg { name: name.into(), aliases: vec![], prompt: String::new(), tools: tools.iter().map(|t| t.to_string()).collect(), tokens_per_day: None, events: vec![] };
+        let agents: crate::config::Agents = Arc::new(std::sync::RwLock::new(vec![cfg("helper", &["note.*"]), cfg("reader", &["qing.fetch"])]));
+        let g = guard(&d.bus, &d.keys).with_agents("qing", agents);
+        let (helper, reader) = (Principal::agent("helper"), Principal::agent("reader"));
+        assert!(g.allowed(&helper, "qing.remember") && !g.allowed(&helper, "qing.search") && !g.allowed(&helper, "qing.fetch"));
+        assert!(g.allowed(&reader, "qing.fetch") && !g.allowed(&reader, "qing.search"));
+        assert!(g.allowed(&Principal::agent("qing"), "qing.fetch"));
     }
 
     /// 问之前按的键不算：订阅在问之前，旧的按键进不来。

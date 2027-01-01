@@ -50,6 +50,12 @@ impl Capability for Remember {
         .intent("记一下 {statement:text}")
     }
 
+    /// 会话读过网页以后要问人（ADR 0092 第 5 条）：写出要记的那句。取代旧的也是改记忆，一起写。
+    fn preview(&self, args: &Value) -> String {
+        let old = args["replaces"].as_str().map(str::trim).filter(|r| !r.is_empty());
+        format!("记住：{}{}", args["statement"].as_str().unwrap_or("").trim(), old.map(|o| format!("（取代「{o}」）")).unwrap_or_default())
+    }
+
     async fn call(&self, args: Value) -> Result<Outcome> {
         let st = args["statement"]
             .as_str()
@@ -121,6 +127,10 @@ impl Capability for Forget {
         .intent("忘了 {what:text}")
         .intent("忘掉 {what:text}")
         .intent("别记 {what:text}")
+    }
+
+    fn preview(&self, args: &Value) -> String {
+        format!("忘掉：{}", args["what"].as_str().unwrap_or("").trim())
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {

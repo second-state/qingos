@@ -96,6 +96,7 @@ pub(super) async fn before_call(
     rx: &mut Receiver<Event>,
     background: bool,
     stamp: &Stamp,
+    seen: &crate::web::Seen,
     turn: &mut TurnState,
 ) -> Call {
     turn.did_tools = true;
@@ -123,7 +124,7 @@ pub(super) async fn before_call(
     } else {
         Origin::Person
     };
-    match m.guard.perform_by(call, me, &m.user, rx, origin, stamp).await {
+    match m.guard.perform_by(call, me, &m.user, rx, origin, stamp, seen).await {
         Performed::Done { summary, result, card, silent, effect, .. } => {
             // 查来的东西要模型说给人听：本地的查询也不算「灯闪过就完」。
             if effect == Effect::None {

@@ -138,7 +138,8 @@ async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcri
     rec.line(json!({ "type": "call", "by": "local", "tool": call.name, "args": call.args }));
     // 没问模型：日志记 agent 包，不记模型。
     let stamp = Stamp { agent: Some(m.pack.stamp()), model: None };
-    match m.guard.perform_by(&call, &ask.me, &m.user, rx, Origin::Person, &stamp).await {
+    // 人自己的话一字对上的，没经过模型：读过网页的会话里也不用多问（ADR 0092 第 5 条）。
+    match m.guard.perform_by(&call, &ask.me, &m.user, rx, Origin::Person, &stamp, &Default::default()).await {
         Performed::Done { silent, card, summary, .. } => {
             rec.line(json!({ "type": "result", "tool": call.name, "args": call.args, "summary": summary }));
             if let Some(c) = card {

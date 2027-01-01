@@ -2875,3 +2875,10 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
 - 一页同时要取的多于 32 个时，多的改成排队，以前直接回错。登录页也跟着变了。
 - 验了：单元测试；`image/fetch-test.sh`（x86_64）。假网页的脚本先去连内网，没连上；它再取自己的数据写上去，读到了。一个网页 3 到 4 秒，进程最多用 21 MB。假网页很小，真网页会多得多。
 - 没验：真网站、真模型、Long Mini 上的内存和用时、arm64。登录页的 `image/weblogin-test.sh` 没重跑，只跑了 `crates/qbrowser` 的测试。
+
+## 2027-01-01 x86 的内核在 ubuntu-26.04 上没有输出：原因和修法
+
+- 原因：GitHub 的 26.04 机器装的是 Ubuntu 的 `amd64v3` 包，那里的 GCC 15 默认按 `x86-64-v3` 编。
+  内核解压自己的那段代码没写 `-march`，就带上了 BMI2 指令。没有 KVM 时 QEMU 模拟的是 Nehalem，不认识它们，一行没输出就停了。
+- 修法：`image/get-kernel.sh` 编 x86 的内核时，`CC` 里写 `-march=x86-64`。内核源码不改。
+- CI 的 `boot` 换回 26.04，写明版本，不写 `ubuntu-latest`。

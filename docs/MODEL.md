@@ -14,11 +14,12 @@
 | `vision` | 看图：人说「看看前面有什么」，拍一张送去看（`qing.look`，ADR 0025） | OpenAI 兼容的 `image_url`，或 Anthropic 的 image 块。推荐百炼的 `qwen3-vl-plus`（11-05 量的：一张图 1.0 秒），和对话同一把 key。没绑就用 main：qwen-plus 不会看图，Claude 会 |
 | `listen` | 识别：录音变文字 | 百炼实时接口（`realtime`，边说边传，ADR 0024），或 OpenAI 兼容的 `/audio/transcriptions`（整段）。音频进程断句，运行时送去识别。没绑就用 main，Claude 不会识别 |
 | `speak` | 合成：文字变声音 | OpenAI 兼容的 `/audio/speech`（要 WAV）。**要绑了才用**，不退回 main。系统要说的话切成句子，最多三句一起合成，按顺序放；一句的声音边收边放（2026-10-24 加回来，ADR 0004 补记；10-27 改成并行、流式）。人开口时先和后端连上。16 个字以内的句子存下来，下次在本地放（ADR 0024）。app 的卡带 `sound` 的照旧放 app 的 |
+| `search` | 上网搜一句话（`qing.search`，ADR 0092） | 百炼自己的接口（`dashscope`）。**要绑了才用**，不退回 main。2027-01-01 在开发机上试过一次：7.9 秒 |
 | `embed` | 记忆检索的嵌入 | 还没有 |
 
 ## 后端：一张能力表
 
-每个后端声明自己是什么（`BackendInfo`）：名字、种类（`mock` / `openai` / `anthropic` / `realtime`）、型号、
+每个后端声明自己是什么（`BackendInfo`）：名字、种类（`mock` / `openai` / `anthropic` / `realtime` / `dashscope`）、型号、
 **在哪**（`local` 本机 / `lan` 局域网 / `cloud` 云）、会不会用工具、每百万 token 的价。
 局域网那一档很重要：家里一台大机器给所有小设备供模型，对可穿戴和嵌入式尤其要紧——
 它就是 OpenAI 兼容接口指到 `http://<家里的机器>:11434/v1` 这类地址，系统按地址判断在哪。
@@ -80,11 +81,19 @@ base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 api_key_env = "QING_DASHSCOPE_KEY"
 model = "qwen3-vl-plus"
 
+[[model.backends]]                   # 上网搜（ADR 0092）：同一家，同一把 key。只会搜。按次收钱，搜到的字另算 token
+name = "web"
+backend = "dashscope"
+base_url = "https://dashscope-intl.aliyuncs.com"
+api_key_env = "QING_DASHSCOPE_KEY"
+model = "qwen3.7-plus"
+
 [model.roles]                        # 角色 → 后端
 chat  = ["main", "claude", "home"]   # 写一串：前一个调不通换下一个（百炼断了换 Claude，云都断了换家里那台）
 judge = "home"
 listen = "audio"
 speak = "voice"                      # 不写就不合成：系统的话只有文字
+search = "web"                       # 不写就没有上网搜。产品配置还要写 [web]
 vision = "eyes"                      # 不写就用 main：main 不会看图，「看看」就报错
 
 [model.reach]                        # 角色的话最远能出到哪：local / lan / cloud，没写是 cloud（2026-10-22）

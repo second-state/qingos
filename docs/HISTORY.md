@@ -2855,3 +2855,13 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
   现在装了 fonttools，两个 workflow 都写 `set -o pipefail`。
 - `image/smoke.sh` 去掉「家庭时光屏装上了」那条：这个 app 搬到了 family-moments，镜像里没有它，这条不会过。`unoq` 里它一直红着，也被盖住了。
   修好以后看到 runner 上虚拟机没起来：`ubuntu-latest` 是 26.04 了，x86 的内核在那里一行都不输出。`boot` 先钉在 24.04，原因还没查。
+
+## 2027-01-01 系统 agent 能上网搜（ADR 0092 第 4 步）
+
+- 模型服务加了角色 `search` 和后端种类 `dashscope`。加了系统能力 `qing.search`：配置写 `[web]`、又绑了 `search` 才有。
+- 单独发一次请求，里面只有要搜的那句话。搜的话不进日志。搜到的网址算见过，打开它们不用每次问。
+- 百炼有三种接口能搜。选了它自己的，原因在 ADR 第 9 条。
+- 验了：照百炼文档的样子写的假后端；`image/fetch-test.sh` 加了第四段。
+- 真后端在 dragon 的 Mac Studio 上试了一次（`search_real`，新加坡区，`qwen3.7-plus`）：7.9 秒，7 个网页，输入 1456、输出 556 token。
+  不带工作区名的旧地址能用。回答是 Markdown，比问的多，靠对话模型再说短。7.9 秒念给人听偏慢，还没想办法。
+- 没验：真的对话模型接着用搜到的东西、板子。

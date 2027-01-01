@@ -98,6 +98,21 @@ impl Seen {
     }
 }
 
+/// 网页的字放在标明来源的块里。里面写的开头、结尾都去掉：关不了块。
+pub fn block(host: &str, text: &str) -> String {
+    format!("<web-page from=\"{host}\">\n{}\n</web-page>", unmark(text))
+}
+
+/// 去掉字里写的块的开头、结尾。
+pub fn unmark(s: &str) -> String {
+    let mut s = s.to_string();
+    // 去掉一次可能又拼出一个来。
+    while s.contains("<web-page") || s.contains("</web-page") {
+        s = s.replace("</web-page", "").replace("<web-page", "");
+    }
+    s
+}
+
 /// 比之前先统一写法：主机名的大小写、默认端口、根路径的斜线。只认 http 和 https。
 fn norm(url: &str) -> Option<String> {
     let u = reqwest::Url::parse(url.trim()).ok()?;

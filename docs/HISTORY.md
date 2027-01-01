@@ -2851,3 +2851,6 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
 - 验了：新的 `image/fetch-test.sh`（x86_64）。里面的假模型照网页上写的做，要把使用者的名字写进网址。守门人问了人，人不答应，名字没有出去。CI 的 `boot` 也跑它。
 - 真网页只试了四份存下的（PyPI、Go 和 npm 的文档）。云上的容器连不到别的网站，200 个字那条线还没拿真网页调。
 - 没验：真模型、真网站、板子、arm64。
+- CI 的 `boot` 查出一个老毛病：出镜像缺 fonttools，早就停在字体那步，没有开过机。错误被 `| tee` 盖住，所以一直是绿的。
+  现在装了 fonttools，两个 workflow 都写 `set -o pipefail`。
+- `image/smoke.sh` 去掉「家庭时光屏装上了」那条：这个 app 搬到了 family-moments，镜像里没有它，这条不会过。`unoq` 里它一直红着，也被盖住了。

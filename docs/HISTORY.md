@@ -2854,3 +2854,4 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
 - CI 的 `boot` 查出一个老毛病：出镜像缺 fonttools，早就停在字体那步，没有开过机。错误被 `| tee` 盖住，所以一直是绿的。
   现在装了 fonttools，两个 workflow 都写 `set -o pipefail`。
 - `image/smoke.sh` 去掉「家庭时光屏装上了」那条：这个 app 搬到了 family-moments，镜像里没有它，这条不会过。`unoq` 里它一直红着，也被盖住了。
+  修好以后看到 runner 上虚拟机没起来：`ubuntu-latest` 是 26.04 了，x86 的内核在那里一行都不输出。`boot` 先钉在 24.04，原因还没查。

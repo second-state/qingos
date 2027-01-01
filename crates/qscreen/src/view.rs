@@ -4778,7 +4778,7 @@ fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
 /// `short` 是矮的屏（掌机 360×240）：不画顶上那行小字，「显示口令」放在口令格同一行，键矮一点，五行键都露得出来。
 fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool, short: bool) -> El {
     // 后端才选种类；Wi‑Fi 只有口令。
-    let kinds: &[&str] = if matches!(e.what, EntryWhat::Backend { .. }) { &["anthropic", "openai", "realtime", "mock"] } else { &[] };
+    let kinds: &[&str] = if matches!(e.what, EntryWhat::Backend { .. }) { &["anthropic", "openai", "realtime", "dashscope", "mock"] } else { &[] };
     let ids: Vec<(u32, &str)> = kinds.iter().map(|k| (b.id(Act::Kind(k.to_string())), *k)).collect();
     let selected = ids.iter().find(|(_, k)| *k == e.kind).map(|(i, _)| *i).unwrap_or(0);
     let kind_picker = if ids.is_empty() { El::Space(0.0, 0.0) } else { segmented(&ids, selected) };

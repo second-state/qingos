@@ -34,6 +34,12 @@ impl Model for MockModel {
         Ok(format!("假模型看了一张 {} 字节的图：前面有一个黄色的球。", jpeg.len()))
     }
 
+    /// 上网搜：不搜，回两条固定的。话里有「没有结果」就一条都没有。
+    async fn search(&self, query: &str) -> Result<super::Found> {
+        let pages = if query.contains("没有结果") { vec![] } else { vec![("西湖的鹭".into(), "http://198.18.0.100/site/news".into()), ("别的".into(), "https://example.com/b".into())] };
+        Ok(super::Found { answer: "假模型搜到：今年来了三百只白鹭。".into(), pages, usage: super::Usage { input: 100, output: 20, cached: 0 } })
+    }
+
     /// 一个字 60 毫秒的短音：测试和验收看得出有没有声音、长短对不对。
     async fn synthesize(&self, text: &str, out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
         out(&tone_wav(text.chars().count()));

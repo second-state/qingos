@@ -12,7 +12,7 @@ use qcore::card::Card;
 use qcore::config::WebCfg;
 use qcore::said::both;
 use qcore::types::{Risk, ToolSpec};
-use qcore::web::{Question, Seen};
+use qcore::web::{block, unmark, Question, Seen};
 use qnet::web::{No, Url, Web};
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -145,20 +145,6 @@ fn tidy(args: &Value) -> String {
     } else {
         format!("https://{u}")
     }
-}
-
-/// 网页的字放在标明来源的块里。里面写的开头、结尾都去掉：关不了块。
-fn block(host: &str, text: &str) -> String {
-    format!("<web-page from=\"{host}\">\n{}\n</web-page>", unmark(text))
-}
-
-fn unmark(s: &str) -> String {
-    let mut s = s.to_string();
-    // 去掉一次可能又拼出一个来。
-    while s.contains("<web-page") || s.contains("</web-page") {
-        s = s.replace("</web-page", "").replace("<web-page", "");
-    }
-    s
 }
 
 /// 从第 `from` 个字起的一段，和它后面从第几个字接着读（到头了没有）。

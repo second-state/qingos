@@ -35,6 +35,7 @@ pub mod inner;
 pub mod intent;
 pub mod layout;
 pub mod look;
+pub mod search;
 pub mod market;
 pub mod memory;
 pub mod mind;

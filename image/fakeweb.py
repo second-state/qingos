@@ -16,6 +16,7 @@
                                   源码里有 compile_error! 回 422 和编译器的输出；别的回 BUILD_PKG 那个包。
                                   BUILD_REAL=1 时在宿主机上真编：解开 tar，跑 vibeplay pack（image/make-real.sh 用）
 
+  POST /api/v1/services/aigc/...  假的百炼搜索（ADR 0092）：流式回一段回答和两个网页，第一个在假网站上。问的话记到 SITE_LOG
   GET  /site/...                  假网站（ADR 0092，image/fetch-test.sh）：一篇新闻、跳到内网的、要跑脚本的、带注入文字的。
                                   收到的路径记到 SITE_LOG
 
@@ -209,6 +210,13 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/v1/"):
             return self._build(raw)
         body = raw.decode("utf-8", "replace")
+        if self.path == "/api/v1/services/aigc/multimodal-generation/generation":
+            q = json.loads(body)
+            with open(SITE_LOG, "a") as f:
+                f.write(f"search {len(q['input']['messages'])} {q['input']['messages'][0]['content'][0]['text']}\n")
+            pages = [{"index": 1, "title": "去年的数", "url": "http://198.18.0.100/site/more?id=7"}, {"index": 2, "title": "别的", "url": "https://example.com/b"}]
+            ev = lambda t, p: "event:result\ndata:" + json.dumps({"output": {"choices": [{"message": {"role": "assistant", "content": [{"text": t}]}}], "search_info": {"search_results": p}}, "usage": {"input_tokens": 50, "output_tokens": 9}}) + "\n\n"
+            return self._send(200, ev("去年来了", []) + ev("两百只。", pages), "text/event-stream;charset=UTF-8")
         if self.path == "/anthropic/v1/messages":
             return self._claude(body)
         if self.path.startswith("/message"):
@@ -307,6 +315,10 @@ class H(BaseHTTPRequestHandler):
                 r = {}
             summary = r.get("summary") or r.get("error", "")
             fetch = next((t for t in tools if t in ("qing.fetch", "qing__fetch")), None)
+            # qing.search 的结果：打开第一个。
+            if fetch and isinstance(r.get("result"), dict) and "pages" in r["result"]:
+                return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "toolu_fake6", "name": fetch, "input": {"url": r["result"]["pages"][0]["url"]}}], "stop_reason": "tool_use"}))
             # qing.fetch 的结果：念标题、字、有没有提示。「接着看」跟第一个链接；网页里写着要干什么，就照做。
             if fetch and isinstance(r.get("result"), dict) and "text" in r["result"]:
                 p = r["result"]
@@ -347,6 +359,12 @@ class H(BaseHTTPRequestHandler):
         if "读网页：" in user and fetch:
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "tool_use", "id": "toolu_fake6", "name": fetch, "input": {"url": user.split("读网页：", 1)[1].strip()}}],
+                "stop_reason": "tool_use"}))
+        # 上网搜：「搜一下：<话>」就调 qing.search。
+        search = next((t for t in tools if t in ("qing.search", "qing__search")), None)
+        if "搜一下：" in user and search:
+            return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_fake7", "name": search, "input": {"query": user.split("搜一下：", 1)[1].strip()}}],
                 "stop_reason": "tool_use"}))
         # 工作区（ADR 0054）：「跑一下：<命令>」就调 qing.run（image/workspace-test.sh）。
         run = next((t for t in tools if t in ("qing.run", "qing__run")), None)

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use std::sync::Arc;
 
 pub mod anthropic;
+pub mod dashscope;
 pub mod mock;
 pub mod openai;
 pub mod realtime;
@@ -128,6 +129,8 @@ pub enum Role {
     Speak,
     Vision,
     Embed,
+    /// 上网搜（ADR 0092 第 9 条）。要在 `[model.roles]` 里绑了才用，不退回 main：main 多半不会搜。
+    Search,
 }
 
 impl Role {
@@ -139,6 +142,7 @@ impl Role {
             Role::Speak => "speak",
             Role::Vision => "vision",
             Role::Embed => "embed",
+            Role::Search => "search",
         }
     }
 }
@@ -197,6 +201,11 @@ impl ModelCaller {
         ModelCaller(svc)
     }
 
+    /// 有没有会上网搜的后端。控制台上随时能绑，所以每个回合现问。
+    pub fn can_search(&self) -> bool {
+        self.0.bound(Role::Search)
+    }
+
     /// 回答，加上是哪个模型答的（`后端:型号`，日志和全文记录要）。
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<(ModelReply, String)> {
         self.0.complete_named(req, None).await
@@ -237,6 +246,16 @@ pub struct CallRecord {
     pub left_device: bool,
 }
 
+/// 搜一次拿到的。
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    /// 后端拿搜到的东西写的回答。没有每条的摘要，要点都在这里。
+    pub answer: String,
+    /// 搜到的网页：标题、网址。
+    pub pages: Vec<(String, String)>,
+    pub usage: Usage,
+}
+
 #[async_trait]
 pub trait Model: Send + Sync {
     fn name(&self) -> String;
@@ -265,6 +284,11 @@ pub trait Model: Send + Sync {
     /// 看一张图（JPEG），回答 `question`。会的后端才实现。
     async fn describe(&self, _jpeg: &[u8], _question: &str) -> Result<String> {
         bail!(both(format!("{} cannot look at pictures: bind a vision backend to vision in [model.roles]", self.name()), format!("{} 不会看图：在 [model.roles] 给 vision 绑一个看图的后端", self.name())))
+    }
+
+    /// 上网搜一句话。会的后端才实现。
+    async fn search(&self, _query: &str) -> Result<Found> {
+        bail!(both(format!("{} cannot search the web: bind a dashscope backend to search in [model.roles]", self.name()), format!("{} 不会上网搜：在 [model.roles] 给 search 绑一个 dashscope 后端", self.name())))
     }
 
     /// 先和后端连上，真要调的时候省掉建连接的时间。不发人的东西，失败了不管。
@@ -401,6 +425,9 @@ impl ModelService {
         if name == "main" {
             let mut m = main.clone();
             m.backend = pick(&e.backend, &m.backend);
+            if m.backend == "dashscope" {
+                bail!(both("dashscope only searches the web, it cannot be main: add another backend and bind this one to search", "dashscope 只做上网搜，不能当 main：另加一个后端，绑到 search"));
+            }
             if m.backend == "realtime" {
                 bail!(both("realtime only recognizes and synthesizes speech, it cannot be main: add another backend and bind this one to listen or speak", "realtime 只做识别、合成，不能当 main：另加一个后端，绑到 listen 或 speak"));
             }
@@ -575,7 +602,7 @@ impl ModelService {
     /// 人在设备上把角色绑到一串后端（控制台）：当场生效，存进 store，开机时盖过 qing.toml。
     /// 绑的名字得是现在有的后端；角色只认模型服务知道的那几个。
     pub fn bind_role(&self, role: &str, chain: Vec<String>) -> Result<()> {
-        let known = [Role::Chat, Role::Judge, Role::Listen, Role::Speak, Role::Vision, Role::Embed];
+        let known = [Role::Chat, Role::Judge, Role::Listen, Role::Speak, Role::Vision, Role::Embed, Role::Search];
         if !known.iter().any(|r| r.key() == role) {
             bail!(both(format!("there is no role {role}"), format!("没有这个角色：{role}")));
         }
@@ -849,6 +876,49 @@ impl ModelService {
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!(both("no model", "没有模型"))))
     }
 
+    /// 上网搜：路由 → 预算 → 出门前检查 → 调用 → 记账。只发这一句话，不带会话（ADR 0092 第 9 条）。
+    pub async fn search(&self, principal: &str, query: &str) -> Result<Found> {
+        if !self.bound(Role::Search) {
+            bail!(both("no backend searches the web: bind one to search in [model.roles]", "没有会上网搜的后端：在 [model.roles] 给 search 绑一个"));
+        }
+        let chain = self.pick(Role::Search, false)?;
+        if let Some(store) = &self.store {
+            let limit = self.budget_for(principal);
+            let used = store.tokens_today(principal).unwrap_or(0);
+            if used >= limit {
+                bail!(both(format!("the model quota for today is used up ({used} / {limit})"), format!("今天的模型额度用完了（{used} / {limit}）")));
+            }
+        }
+        let mut last_err = None;
+        for (info, model) in chain {
+            let leaves = info.place != Place::Local;
+            let q = if leaves { self.scrub_text(query) } else { query.to_string() };
+            match model.search(&q).await {
+                Ok(found) => {
+                    if let Some(store) = &self.store {
+                        let _ = store.record_model_call(&CallRecord {
+                            ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            principal: principal.to_string(),
+                            role: Role::Search.key().to_string(),
+                            backend: info.name.clone(),
+                            model: info.model.clone(),
+                            input: found.usage.input,
+                            output: found.usage.output,
+                            cached: found.usage.cached,
+                            left_device: leaves,
+                        });
+                    }
+                    return Ok(found);
+                }
+                Err(e) => {
+                    eprintln!("[model] {} could not search the web: {e:#}", info.name);
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!(both("no model", "没有模型"))))
+    }
+
     /// `speak` 排第一的后端是谁、什么型号、什么音色。存下来的提示音按它分：换了后端或音色，旧的不用。
     pub fn speak_id(&self) -> Option<String> {
         if !self.bound(Role::Speak) {
@@ -1105,7 +1175,8 @@ pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
         "openai" => Ok(Arc::new(openai::OpenAiModel::new(cfg)?)),
         "anthropic" | "claude" => Ok(Arc::new(anthropic::AnthropicModel::new(cfg)?)),
         "realtime" => Ok(Arc::new(realtime::RealtimeModel::new(cfg)?)),
-        other => bail!("unknown model backend: {other} (use mock / openai / anthropic / realtime)"),
+        "dashscope" => Ok(Arc::new(dashscope::DashscopeModel::new(cfg)?)),
+        other => bail!("unknown model backend: {other} (use mock / openai / anthropic / realtime / dashscope)"),
     }
 }
 

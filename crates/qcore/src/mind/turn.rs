@@ -89,6 +89,10 @@ impl Mind {
         if background {
             specs.retain(|s| !crate::web::is_web(&s.name));
         }
+        // 没有会搜的后端就不给模型看：调了也只会报错。
+        if !self.model.can_search() {
+            specs.retain(|s| s.name != crate::web::SEARCH);
+        }
         // 人说的话落在当前项目上（ADR 0063 第 6 条）：开一轮，屏上画「在想」。改代码前工作区按轮给项目留一份。
         crate::project::begin_round();
         if let Some(dir) = Some(rec.key().to_string()).filter(|d| !d.is_empty() && !background) {

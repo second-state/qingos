@@ -121,11 +121,13 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - 网页的图片上限是 32 MB，解码时要两份：超过约 400 万像素的图（比如 2560×1600）不画。
 - 没做的：屏上打中文、没触摸屏的设备、JIT。跨源的 iframe 和 WASM Gloria 后来做了，这边没专门验过。调研在 docs/research/browser-2026-12-10.md。
 
-**系统 agent 读网页**（ADR 0092）：五步里做了前三步。产品配置写 `[web]` 才有 `qing.fetch`，现在只有验收用的 `image/product/web` 写了。
+**系统 agent 读网页**（ADR 0092）：五步里做了前四步。产品配置写 `[web]` 才有 `qing.fetch` 和 `qing.search`，现在只有验收用的 `image/product/web` 写了。
 `qmcp::fetch` 直接取，`qmcp::reader` 抽正文，跑在隔离的进程里（`qing read-page`）。取网页用 `qnet::web::Web::public()`，只连公网，登录页还用 `Web::new`。
 守门人从全文记录算出会话读过网页没有、见过哪些网址（`qcore::web`）。`image/fetch-test.sh` 在 QEMU 里验过（x86_64），没上板，没用真模型。
 内核要有 Landlock 和 seccomp。板子里只有 `kindlepw1` 没开。
-下一步是第 4 步 `qing.search`：模型服务加角色 `search`，先接百炼。要跑脚本的网页还读不了（第 5 步，`render`）。
+搜索（`qcore::search`）问 `search` 角色的后端，没绑就没有。只有百炼的后端（`dashscope`），真后端没试过：
+`QING_DASHSCOPE_KEY=… cargo test -p qcore --test search_real -- --ignored --nocapture`。
+下一步是第 5 步：要跑脚本的网页（`render`），Gloria 先加一个出文字的接口。评测（`eval/`）的上网用例也没加。
 
 **命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。

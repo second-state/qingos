@@ -252,7 +252,7 @@ impl Pcm {
         )
     }
 
-    /// 写交错样本，阻塞到写完。欠载就重新准备。
+    /// 写交错样本，阻塞到写完。欠载就重新准备。整机睡过一次就报错（[`slept`]），要关掉重开。
     pub fn write(&mut self, buf: &[i16]) -> Result<()> {
         if self.dir != Direction::Playback {
             bail!("not a playback device");
@@ -273,8 +273,8 @@ impl Pcm {
                 "write",
             ) {
                 Ok(()) => off += x.result as usize * self.channels as usize,
-                // 欠载、流停了、休眠醒来：准备好再写。
-                Err(e) if needs_prepare(&e) => {
+                // 欠载、流停了：准备好再写。
+                Err(e) if needs_prepare(&e) && !slept(&e) => {
                     retries += 1;
                     if retries > 3 {
                         return Err(e);
@@ -369,6 +369,13 @@ fn errno(e: &anyhow::Error) -> Option<i32> {
 /// 重新准备就能接着用的错：欠载（EPIPE）、流停了（EIO，drain 之后会这样）、整机睡过一次（ESTRPIPE）。
 fn needs_prepare(e: &anyhow::Error) -> bool {
     matches!(errno(e), Some(libc::EPIPE | libc::EIO | ESTRPIPE))
+}
+
+/// 整机睡过一次，流停在睡以前。放音不能只重新准备：rg34xxsp 上准备成功、写进去也收，但声音不走，
+/// 过一会儿报 EIO，再准备又说忙（1.0.41 真机，声音四秒后才回来）。关掉重开就好。
+/// 推断：内核睡前把 DMA 暂停了，只有关掉流才放开它。
+pub fn slept(e: &anyhow::Error) -> bool {
+    errno(e) == Some(ESTRPIPE)
 }
 
 /// 找第一块能采集 / 能播放的声卡：读 /proc/asound/pcm。返回 (card, dev)。
@@ -638,6 +645,7 @@ mod mixer_tests {
         for n in [libc::EPIPE, libc::EIO, ESTRPIPE] {
             assert!(needs_prepare(&e(n)), "{n}");
         }
+        assert!(slept(&e(ESTRPIPE)) && !slept(&e(libc::EPIPE)) && !slept(&e(libc::EIO)));
         assert!(!needs_prepare(&e(libc::ENODEV)), "USB 声卡拔了：要重开");
         assert!(!needs_prepare(&anyhow!("other")));
         assert_eq!(errno(&e(libc::EBUSY)), Some(libc::EBUSY));

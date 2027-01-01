@@ -18,7 +18,7 @@ TEST_WAIT=${TEST_WAIT:-600}  # 自己睡醒 3 次最多等多久
 ON_WAIT=${ON_WAIT:-900}      # 真断电最多等多久
 CODE='' BODY='' HTTP='' BOOT='' OLD=''
 LOGS=$HOME/vibeplay-sleep/$(date +%Y%m%d-%H%M%S)
-DAYS='2026-12-30 2026-12-31 2027-01-01'  # 掌机按 UTC 分天
+DAYS="$(date -u -v-1d +%Y-%m-%d) $(date -u +%Y-%m-%d)"  # 掌机按 UTC 分天：昨天和今天
 
 # 口令从标准输入给 curl：不出现在进程的参数里。
 call() { # 方法 路径 [内容]
@@ -165,7 +165,12 @@ call GET /api/debug/suspend || {
   exit 1
 }
 why=$(field not_ready)
-[ -z "$why" ] || fail "现在不能断电睡：${why}（刚升级的话，重启一次掌机再来）"
+[ -z "$why" ] || {
+  case $why in
+    *unsupported*) fail "开机固件还是旧的。刚升级的话：充着电，连上能升级的网（家里不行就用手机热点），开着盖等 10 分钟，再重启一次。固件在新版本确认以后才写，没写就重启没有用" ;;
+    *) fail "现在不能断电睡：${why}（刚升级的话，重启一次掌机再来）" ;;
+  esac
+}
 
 echo
 echo "开始以前：退出游戏，拔掉充电线，盖子一直开着。"

@@ -1,0 +1,792 @@
+QingOS：断电睡，BL31 的部分。
+
+内核用 SMC 要一次断电睡（0x82005100 起，见 sunxi_power_off.c）。没有要，休眠和以前一样。
+存哪些寄存器、照什么顺序写回，来自 nuubOS 提交 ec531630 的
+patches/packages/arm-trusted-firmware/v2.15.0/0004-allwinner-h616-universal-standby.patch（BSD-3-Clause）。
+温度传感器、DMA 的时钟门、存显示寄存器时换时钟，是我们加的。IOMMU 没开，去掉了。
+
+SPDX-License-Identifier: BSD-3-Clause
+
+diff --git a/plat/allwinner/common/include/sunxi_private.h b/plat/allwinner/common/include/sunxi_private.h
+--- a/plat/allwinner/common/include/sunxi_private.h
++++ b/plat/allwinner/common/include/sunxi_private.h
+@@ -48,6 +48,12 @@
+ bool sunxi_system_suspend_available(void);
+ void __dead2 sunxi_system_suspend_enter(void);
+ void sunxi_system_suspend_finish(void);
++void sunxi_program_rvbar(void);
++uint32_t sunxi_power_off_enter(uint32_t dram_type);
++bool sunxi_power_off_finish(void);
++void sunxi_power_off_resume_entry(void);
++int sunxi_pmic_power_off_prepare(void);
++void sunxi_pmic_power_off_finish(void);
+ #else
+ #define SUNXI_HAS_SYSTEM_SUSPEND	0
+ #endif
+diff --git a/plat/allwinner/common/sunxi_pm.c b/plat/allwinner/common/sunxi_pm.c
+--- a/plat/allwinner/common/sunxi_pm.c
++++ b/plat/allwinner/common/sunxi_pm.c
+@@ -40,12 +40,13 @@
+ 	return PSCI_E_SUCCESS;
+ }
+ 
+-int plat_setup_psci_ops(uintptr_t sec_entrypoint,
+-			const plat_psci_ops_t **psci_ops)
++static uintptr_t warm_entrypoint;
++
++/* Program all CPU entry points; again after the power was off. */
++void sunxi_program_rvbar(void)
+ {
+-	assert(psci_ops);
++	uintptr_t sec_entrypoint = warm_entrypoint;
+ 
+-	/* Program all CPU entry points. */
+ 	for (unsigned int cpu = 0; cpu < PLATFORM_CORE_COUNT; ++cpu) {
+ 		if (sunxi_cpucfg_has_per_cluster_regs()) {
+ 			mmio_write_32(SUNXI_CPUCFG_RVBAR_LO_REG(cpu),
+@@ -59,6 +60,15 @@
+ 				      sec_entrypoint >> 32);
+ 		}
+ 	}
++}
++
++int plat_setup_psci_ops(uintptr_t sec_entrypoint,
++			const plat_psci_ops_t **psci_ops)
++{
++	assert(psci_ops);
++
++	warm_entrypoint = sec_entrypoint;
++	sunxi_program_rvbar();
+ 
+ 	if (sunxi_set_scpi_psci_ops(psci_ops) == 0) {
+ 		INFO("PSCI: Suspend is available via SCPI\n");
+diff --git a/plat/allwinner/sun50i_h616/include/sunxi_suspend_params.h b/plat/allwinner/sun50i_h616/include/sunxi_suspend_params.h
+--- a/plat/allwinner/sun50i_h616/include/sunxi_suspend_params.h
++++ b/plat/allwinner/sun50i_h616/include/sunxi_suspend_params.h
+@@ -21,12 +21,17 @@
+ 
+ /* flags (in) */
+ #define SUNXI_SUSPEND_FLAG_DEBUG_UART	(1 << 0)
++/* QingOS: cut the power once DRAM is in self-refresh, see sunxi_power_off.c */
++#define SUNXI_SUSPEND_FLAG_POWER_OFF	(1 << 1)
++/* QingOS: the same, but reset the chip instead of asking the PMIC */
++#define SUNXI_SUSPEND_FLAG_POWER_OFF_TEST	(1 << 2)
+ 
+ /* status (out) */
+ #define SUNXI_SUSPEND_STATUS_NONE	0	/* stub did not run */
+ #define SUNXI_SUSPEND_STATUS_OK		1	/* went through self-refresh */
+ #define SUNXI_SUSPEND_STATUS_ERR_CONFIG	2	/* DRAM state unexpected, skipped */
+ #define SUNXI_SUSPEND_STATUS_ERR_SR	3	/* self-refresh entry failed, skipped */
++#define SUNXI_SUSPEND_STATUS_STAYED_ON	4	/* QingOS: OK, but the power was not cut */
+ 
+ #ifndef __ASSEMBLER__
+ #include <stdint.h>
+@@ -43,7 +48,7 @@
+ 	uint32_t wake_irq;	/* out: first pending GIC interrupt after WFI */
+ 	uint64_t dram_size;	/* out: detected DRAM size in bytes */
+ 	uint32_t dram_cfg;	/* out: cols | rows << 8 | ranks << 16 | full << 24 */
+-	uint32_t reserved;
++	uint32_t cold_entry;	/* in: QingOS: where the SPL jumps after the power came back */
+ };
+ #endif /* __ASSEMBLER__ */
+ 
+diff --git a/plat/allwinner/sun50i_h616/platform.mk b/plat/allwinner/sun50i_h616/platform.mk
+--- a/plat/allwinner/sun50i_h616/platform.mk
++++ b/plat/allwinner/sun50i_h616/platform.mk
+@@ -47,6 +47,7 @@
+ endif
+ 
+ BL31_SOURCES		+=	${AW_PLAT}/${PLAT}/sunxi_suspend.c	\
++				${AW_PLAT}/${PLAT}/sunxi_power_off.c	\
+ 				${AW_PLAT}/${PLAT}/sunxi_suspend_stub.S
+ 
+ ${BUILD_PLAT}/bl31/sunxi_suspend_stub.o: ${SUNXI_SUSPEND_STUB_ABS}
+diff --git a/plat/allwinner/sun50i_h616/sunxi_power.c b/plat/allwinner/sun50i_h616/sunxi_power.c
+--- a/plat/allwinner/sun50i_h616/sunxi_power.c
++++ b/plat/allwinner/sun50i_h616/sunxi_power.c
+@@ -13,6 +13,7 @@
+ #include <common/fdt_wrappers.h>
+ #include <drivers/allwinner/axp.h>
+ #include <drivers/allwinner/sunxi_rsb.h>
++#include <drivers/delay_timer.h>
+ #include <drivers/mentor/mi2cv.h>
+ #include <lib/mmio.h>
+ #include <libfdt.h>
+@@ -264,6 +265,88 @@
+ 	}
+ }
+ 
++#if SUNXI_HAS_SYSTEM_SUSPEND
++/*
++ * QingOS: the PMIC side of the power-off sleep (sunxi_power_off.c), after
++ * nuubOS. In its sleep state the AXP717 turns these supplies off: DCDC1
++ * (CPU), DCDC2 (the rest of the chip) and CLDO3 (3.3 V of the pins and the
++ * card). DCDC3 (memory), BLDO2 (1.8 V of the PLLs: without it nuubOS lost
++ * the memory contents) and CPUSLDO (RTC) must stay on. Only the power key
++ * ends the sleep.
++ */
++#define AXP717_SLEEP_CFG	0x25
++#define AXP717_SLEEP_CFG_ARM	0x2d	/* the stub writes 0x6d: sleep now */
++#define AXP717_SLEEP_MAP0	0x28	/* DCDC1-4, ALDO1-4 */
++#define AXP717_SLEEP_MAP1	0x29	/* BLDO1-4, CLDO1-4 */
++#define AXP717_SLEEP_MAP2	0x2a
++#define AXP717_IRQ_EN0		0x40
++#define AXP717_IRQ_STATE0	0x48
++#define AXP717_IRQ_REGS		5
++#define AXP717_IRQ1_PEK_FALLING	BIT(1)
++#define AXP717_DCDC1_VOLT	0x83
++#define AXP717_DCDC2_VOLT	0x84
++
++/* In the order they are written back: the voltages before the clocks. */
++static const uint8_t axp717_saved_regs[] = {
++	AXP717_DCDC2_VOLT, AXP717_DCDC1_VOLT, AXP717_SLEEP_CFG,
++	AXP717_SLEEP_MAP0, AXP717_SLEEP_MAP1, AXP717_SLEEP_MAP2,
++	AXP717_IRQ_EN0, AXP717_IRQ_EN0 + 1, AXP717_IRQ_EN0 + 2,
++	AXP717_IRQ_EN0 + 3, AXP717_IRQ_EN0 + 4,
++};
++static uint8_t axp717_saved[ARRAY_SIZE(axp717_saved_regs)];
++static bool axp717_changed;
++
++/* On an error the caller must still call sunxi_pmic_power_off_finish(). */
++int sunxi_pmic_power_off_prepare(void)
++{
++	static const uint8_t map[3] = { 0x03, 0x40, 0x00 };
++	unsigned int i;
++	int val;
++
++	if (pmic != AXP717 || is_using_rsb())
++		return -ENODEV;
++	/* The stub uses the bus as this leaves it. */
++	if (pmic_bus_init(SUNXI_SOC_H616, pmic_bus_addr) != 0)
++		return -EIO;
++
++	for (i = 0; i < ARRAY_SIZE(axp717_saved_regs); i++) {
++		val = axp_read(axp717_saved_regs[i]);
++		if (val < 0)
++			return -EIO;
++		axp717_saved[i] = val;
++	}
++
++	axp717_changed = true;
++	for (i = 0; i < AXP717_IRQ_REGS; i++) {
++		if (axp_write(AXP717_IRQ_EN0 + i,
++			      i == 1 ? AXP717_IRQ1_PEK_FALLING : 0) != 0 ||
++		    axp_write(AXP717_IRQ_STATE0 + i, 0xff) != 0)
++			return -EIO;
++	}
++	for (i = 0; i < ARRAY_SIZE(map); i++) {
++		if (axp_write(AXP717_SLEEP_MAP0 + i, map[i]) != 0)
++			return -EIO;
++	}
++
++	return axp_write(AXP717_SLEEP_CFG, AXP717_SLEEP_CFG_ARM);
++}
++
++void sunxi_pmic_power_off_finish(void)
++{
++	if (!axp717_changed)
++		return;
++	axp717_changed = false;
++	if (pmic_bus_init(SUNXI_SOC_H616, pmic_bus_addr) != 0)
++		return;
++
++	for (unsigned int i = 0; i < ARRAY_SIZE(axp717_saved_regs); i++) {
++		(void)axp_write(axp717_saved_regs[i], axp717_saved[i]);
++		if (axp717_saved_regs[i] == AXP717_DCDC1_VOLT)
++			udelay(1000);
++	}
++}
++#endif /* SUNXI_HAS_SYSTEM_SUSPEND */
++
+ void sunxi_cpu_power_off_self(void)
+ {
+ 	u_register_t mpidr = read_mpidr();
+diff --git a/plat/allwinner/sun50i_h616/sunxi_power_off.c b/plat/allwinner/sun50i_h616/sunxi_power_off.c
+--- a/plat/allwinner/sun50i_h616/sunxi_power_off.c
++++ b/plat/allwinner/sun50i_h616/sunxi_power_off.c
+@@ -0,0 +1,478 @@
++/*
++ * Copyright (c) 2026, nuubOS Project
++ * Copyright (c) 2026, QingOS
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * QingOS: the power-off sleep of the H700 with an AXP717.
++ *
++ * SYSTEM_SUSPEND keeps the chip powered (sunxi_suspend.c). When Linux asked
++ * for it with the SMC below, the next SYSTEM_SUSPEND also cuts the power:
++ * only the memory (in self-refresh), the RTC and the PMIC stay on, and only
++ * the power key ends it.
++ *
++ *   Linux: SMC "arm", then PSCI SYSTEM_SUSPEND
++ *   here:  save what loses its power, set the PMIC up
++ *   stub:  self-refresh, set the mark, tell the PMIC to sleep
++ *   --- power key: the chip starts from the boot ROM ---
++ *   SPL:   sees the mark, brings the memory back, checks it, jumps to
++ *          sunxi_power_off_resume_entry
++ *   here:  put everything back, return to Linux as from any suspend
++ *
++ * What to save and in which order to put it back comes from nuubOS
++ * (0004-allwinner-h616-universal-standby.patch, BSD-3-Clause), which runs
++ * on the same chip and PMIC.
++ */
++
++#include <arch_helpers.h>
++#include <common/bl_common.h>
++#include <common/debug.h>
++#include <common/runtime_svc.h>
++#include <drivers/arm/gicv2.h>
++#include <drivers/delay_timer.h>
++#include <lib/mmio.h>
++#include <lib/utils_def.h>
++#include <platform_def.h>
++
++#include <sunxi_mmap.h>
++#include <sunxi_private.h>
++#include <sunxi_suspend_params.h>
++
++/* In the RTC, which keeps its power. In step with the SPL and the stub. */
++#define PS_MARK_REG		0x07000100
++#define PS_MARK_TRYING		0x51505431
++#define PS_COUNT_REG		0x07000104	/* 0x5150 | SPL version | failures */
++#define PS_COUNT_MAGIC		0x5150
++#define PS_SPL_VERSION		1
++#define PS_STAGE_REG		0x0700010c
++#define PS_MEMO_REG		0x07000118	/* the memory type, for the SPL */
++#define PS_MEMO_MAGIC		0x51440000
++#define PS_BLOCK		0x4003c000UL
++#define PS_BLOCK_SIZE		0x3000
++
++/* After this many failures in a row: no more power-off sleep. */
++#define PS_MAX_FAILURES		2U
++
++/* SMCs. An older BL31 returns SMC_UNK (-1) for them. */
++#define PS_SMC_STATUS		0x82005100	/* x0 magic, x1 bits, x2 failures, x3 step */
++#define PS_SMC_ARM		0x82005101	/* x1: 1 power off, 2 test with a reset */
++#define PS_SMC_DISARM		0x82005102
++#define PS_SMC_DONE		0x82005103	/* Linux is back: clear the failures */
++#define PS_STATUS_MAGIC		0x51505331
++#define PS_STATUS_POSSIBLE	BIT_32(0)
++#define PS_STATUS_ARMED		BIT_32(1)
++#define PS_STATUS_POWER_WAS_OFF	BIT_32(2)	/* the last sleep cut the power */
++#define PS_ERR_NOT_POSSIBLE	-2
++#define PS_ERR_INVALID		-3
++
++#define WDOG_CTRL_REG		(SUNXI_WDOG_BASE + 0x10)
++#define WDOG_CFG_REG		(SUNXI_WDOG_BASE + 0x14)
++#define WDOG_MODE_REG		(SUNXI_WDOG_BASE + 0x18)
++#define WDOG_CTRL_RELOAD	(0xa57 << 1 | 1)
++
++#define PLL_LOCK		BIT_32(28)
++#define PLL_LOCK_TIMEOUT_US	2000U
++
++#define CCU_PLL_DDR0		0x010
++#define CCU_PLL_DDR1		0x018
++#define CCU_PLL_DDR0_PAT	0x110
++#define CCU_PLL_DDR1_PAT	0x118
++#define CCU_CPUX_AXI		0x500
++#define CCU_CPUX_SRC_MASK	GENMASK_32(26, 24)
++#define CCU_MBUS		0x540
++#define CCU_DRAM_CLK		0x800
++#define CCU_DRAM_BGR		0x80c
++#define CCU_SEC_SWITCH		0xf00
++#define PIO_BANKS		9U
++#define PIO_BANK_SIZE		0x24U
++#define PIO_EINT_BASE		0x200U
++#define PIO_EINT_SIZE		0x20U
++#define PIO_EINT_STATUS		0x14U
++#define PIO_POW_BASE		0x340U
++#define R_PRCM_SEC_SWITCH	0x290
++#define R_PRCM_NMI_PENDING	0x324
++#define TIMER_BASE		0x03009000
++#define TIMER_CTL(n)		(0x10U * ((n) + 1U))
++#define TIMER_INTV(n)		(0x10U * ((n) + 1U) + 4U)
++
++static uint32_t saved_ccu[0x1000 / 4];
++static uint32_t saved_pio[0x400 / 4];
++static uint32_t saved_r_pio[0x400 / 4];
++static uint32_t saved_r_prcm[0x400 / 4];
++static uint32_t saved_syscon[0x100 / 4];
++static uint32_t saved_timer[0x30 / 4];
++static uint32_t saved_wdog_cfg, saved_wdog_mode;
++
++/*
++ * Blocks that Linux sets up once and does not write again on resume. They
++ * are read and written with their clocks on. The display engine needs its
++ * module clock too: from PLL_PERIPH0(2X) / 4, as its own PLL is off by now
++ * (nuubOS only sets the gate bit). The TCON registers need the bus clock only.
++ */
++static uint32_t saved_de[0x200 / 4];
++static uint32_t saved_tcon_top[0x40 / 4];
++static uint32_t saved_tcon_lcd0[0x200 / 4];
++static uint32_t saved_tcon_tv0[0x200 / 4];
++static uint32_t saved_pwm[0x140 / 4];
++static uint32_t saved_gpadc[0x80 / 4];
++static uint32_t saved_codec[0x320 / 4];
++static uint32_t saved_ths[0x100 / 4];
++static uint32_t saved_dma[0x2c / 4];
++
++#define PWM_BASE		0x0300a000
++#define GPADC_BASE		0x05070000
++#define CODEC_BASE		0x05096000
++#define THS_BASE		0x05070400
++
++static const struct gated_block {
++	uintptr_t base;
++	uint32_t *buf;
++	uint32_t size;
++	uint32_t bgr;	/* CCU: bus gate (bit 0) and reset (bit 16) */
++	uint32_t mod;	/* CCU: module clock, 0 if not needed */
++	uint32_t mod_on;	/* what to write there to have it run */
++} gated_blocks[] = {
++	{ 0x01008000, saved_de, sizeof(saved_de), 0x60c, 0x600, 0x81000003 },
++	{ 0x06510000, saved_tcon_top, sizeof(saved_tcon_top), 0xb5c },
++	{ 0x06511000, saved_tcon_lcd0, sizeof(saved_tcon_lcd0), 0xb7c },
++	{ 0x06515000, saved_tcon_tv0, sizeof(saved_tcon_tv0), 0xb9c },
++	{ PWM_BASE, saved_pwm, sizeof(saved_pwm), 0x7ac },
++	{ GPADC_BASE, saved_gpadc, sizeof(saved_gpadc), 0x9ec },
++	{ CODEC_BASE, saved_codec, sizeof(saved_codec), 0xa5c },
++	{ THS_BASE, saved_ths, sizeof(saved_ths), 0x9fc },
++	{ SUNXI_DMA_BASE, saved_dma, sizeof(saved_dma), 0x70c },
++};
++
++static uint32_t armed;		/* a SUNXI_SUSPEND_FLAG_POWER_OFF*, for one sleep */
++static bool power_was_off;
++
++static void save(uintptr_t base, uint32_t *buf, uint32_t size)
++{
++	for (uint32_t off = 0U; off < size; off += 4U)
++		buf[off / 4U] = mmio_read_32(base + off);
++}
++
++static void restore(uintptr_t base, const uint32_t *buf, uint32_t from, uint32_t to)
++{
++	for (uint32_t off = from; off < to; off += 4U)
++		mmio_write_32(base + off, buf[off / 4U]);
++}
++
++static void block_clock_on(const struct gated_block *b)
++{
++	mmio_setbits_32(SUNXI_CCU_BASE + b->bgr, BIT_32(16) | BIT_32(0));
++	if (b->mod != 0U)
++		mmio_write_32(SUNXI_CCU_BASE + b->mod, b->mod_on);
++	dsbsy();
++	udelay(1);
++}
++
++static void block_clock_back(const struct gated_block *b)
++{
++	if (b->mod != 0U)
++		mmio_write_32(SUNXI_CCU_BASE + b->mod, saved_ccu[b->mod / 4U]);
++	mmio_write_32(SUNXI_CCU_BASE + b->bgr, saved_ccu[b->bgr / 4U]);
++	dsbsy();
++}
++
++static void blocks_save(void)
++{
++	for (unsigned int i = 0U; i < ARRAY_SIZE(gated_blocks); i++) {
++		const struct gated_block *b = &gated_blocks[i];
++
++		block_clock_on(b);
++		save(b->base, b->buf, b->size);
++		block_clock_back(b);
++	}
++}
++
++static void block_restore(const struct gated_block *b)
++{
++	uint32_t off;
++
++	switch (b->base) {
++	case GPADC_BASE:
++		/* Not the interrupt status and the data. */
++		restore(b->base, b->buf, 0x04, 0x10);
++		restore(b->base, b->buf, 0x1c, 0x2c);
++		restore(b->base, b->buf, 0x40, b->size);
++		break;
++	case CODEC_BASE:
++		/* The analog part first, the DAC enable last, no FIFO data. */
++		restore(b->base, b->buf, 0x300, b->size);
++		restore(b->base, b->buf, 0x004, 0x008);
++		mmio_write_32(b->base + 0x010, b->buf[0x010 / 4] & ~BIT_32(0));
++		restore(b->base, b->buf, 0x028, 0x02c);
++		restore(b->base, b->buf, 0x0f0, 0x0f4);
++		restore(b->base, b->buf, 0x000, 0x004);
++		break;
++	case PWM_BASE:
++		/* Not the interrupt status; the channel enables (0x40) last. */
++		for (off = 0U; off < b->size; off += 4U)
++			if (off != 0x04U && off != 0x14U && off != 0x40U)
++				mmio_write_32(b->base + off, b->buf[off / 4U]);
++		restore(b->base, b->buf, 0x40, 0x44);
++		break;
++	case THS_BASE:
++		/* Not in nuubOS: Linux would read a wrong temperature. Sensors on last. */
++		restore(b->base, b->buf, 0x00, 0x04);
++		restore(b->base, b->buf, 0x08, 0x20);
++		restore(b->base, b->buf, 0x30, 0x80);
++		restore(b->base, b->buf, 0xa0, 0xa8);
++		restore(b->base, b->buf, 0x04, 0x08);
++		break;
++	case SUNXI_DMA_BASE:
++		/* Not in nuubOS: the clock gating, which Linux sets at probe. */
++		restore(b->base, b->buf, 0x28, 0x2c);
++		break;
++	default:
++		restore(b->base, b->buf, 0, b->size);
++		break;
++	}
++}
++
++static void soc_save(void)
++{
++	save(SUNXI_CCU_BASE, saved_ccu, sizeof(saved_ccu));
++	save(SUNXI_PIO_BASE, saved_pio, sizeof(saved_pio));
++	save(SUNXI_R_PIO_BASE, saved_r_pio, sizeof(saved_r_pio));
++	save(SUNXI_R_PRCM_BASE, saved_r_prcm, sizeof(saved_r_prcm));
++	save(SUNXI_SYSCON_BASE, saved_syscon, sizeof(saved_syscon));
++	save(TIMER_BASE, saved_timer, sizeof(saved_timer));
++	saved_wdog_cfg = mmio_read_32(WDOG_CFG_REG);
++	saved_wdog_mode = mmio_read_32(WDOG_MODE_REG);
++	blocks_save();
++}
++
++static void pll_restore(uint32_t off)
++{
++	uint32_t val = saved_ccu[off / 4U];
++
++	mmio_write_32(SUNXI_CCU_BASE + off, val);
++	if ((val & BIT_32(31)) == 0U)
++		return;
++	for (unsigned int us = 0U; us < PLL_LOCK_TIMEOUT_US; us++) {
++		if ((mmio_read_32(SUNXI_CCU_BASE + off) & PLL_LOCK) != 0U)
++			break;
++		udelay(1);
++	}
++}
++
++static void ccu_restore(void)
++{
++	uint32_t off;
++
++	/* The CPU on 24 MHz while its PLL changes. The SPL owns the DRAM clocks. */
++	mmio_write_32(SUNXI_CCU_BASE + CCU_CPUX_AXI,
++		      saved_ccu[CCU_CPUX_AXI / 4] & ~CCU_CPUX_SRC_MASK);
++	dsbsy();
++	isb();
++	for (off = 0x100U; off < 0x400U; off += 4U)
++		if (off != CCU_PLL_DDR0_PAT && off != CCU_PLL_DDR1_PAT &&
++		    (off < 0x200U || off >= 0x300U))
++			mmio_write_32(SUNXI_CCU_BASE + off, saved_ccu[off / 4U]);
++	for (off = 0U; off < 0x100U; off += 4U)
++		if (off != CCU_PLL_DDR0 && off != CCU_PLL_DDR1)
++			pll_restore(off);
++	udelay(20);
++	for (off = CCU_CPUX_AXI; off < sizeof(saved_ccu); off += 4U)
++		if (off != CCU_MBUS && off != CCU_DRAM_CLK &&
++		    off != CCU_DRAM_BGR && off != CCU_SEC_SWITCH)
++			mmio_write_32(SUNXI_CCU_BASE + off, saved_ccu[off / 4U]);
++	dsbsy();
++	isb();
++}
++
++/* I/O voltages, levels and pulls, functions, interrupts. */
++static void pio_restore(uintptr_t base, const uint32_t *buf)
++{
++	uint32_t b, off;
++
++	restore(base, buf, PIO_POW_BASE, 0x400);
++	for (b = 0U; b < PIO_BANKS * PIO_BANK_SIZE; b += PIO_BANK_SIZE)
++		restore(base, buf, b + 0x10U, b + PIO_BANK_SIZE);
++	for (b = 0U; b < PIO_BANKS * PIO_BANK_SIZE; b += PIO_BANK_SIZE)
++		restore(base, buf, b, b + 0x10U);
++	for (off = PIO_EINT_BASE; off < PIO_POW_BASE; off += 4U)
++		if ((off - PIO_EINT_BASE) % PIO_EINT_SIZE != PIO_EINT_STATUS)
++			mmio_write_32(base + off, buf[off / 4U]);
++	/* The pins moved on the way here: those edges are not key presses. */
++	for (b = 0U; b < PIO_BANKS; b++)
++		mmio_write_32(base + PIO_EINT_BASE + b * PIO_EINT_SIZE +
++			      PIO_EINT_STATUS, 0xffffffffU);
++}
++
++/* Timer 0 is Linux's broadcast tick; it waits for timer 1 to move. */
++static void timer_restore(void)
++{
++	for (unsigned int n = 0U; n < 2U; n++) {
++		uint32_t ctl = saved_timer[TIMER_CTL(n) / 4U];
++
++		mmio_write_32(TIMER_BASE + TIMER_INTV(n), saved_timer[TIMER_INTV(n) / 4U]);
++		mmio_write_32(TIMER_BASE + TIMER_CTL(n), ctl & ~BIT_32(0));
++		if ((ctl & BIT_32(0)) != 0U)
++			mmio_write_32(TIMER_BASE + TIMER_CTL(n), ctl | BIT_32(1));
++	}
++	mmio_write_32(TIMER_BASE, saved_timer[0]);
++}
++
++/*
++ * The SPL started the watchdog (16 s). Give it back when Linux uses it.
++ * Else it runs until PS_SMC_DONE, so a resume that hangs ends in a reset.
++ */
++static void wdog_restore(void)
++{
++	if ((saved_wdog_mode & BIT_32(0)) == 0U)
++		return;
++	mmio_write_32(WDOG_CFG_REG, saved_wdog_cfg);
++	mmio_write_32(WDOG_CTRL_REG, WDOG_CTRL_RELOAD);
++	mmio_write_32(WDOG_MODE_REG, saved_wdog_mode);
++}
++
++static void soc_restore(void)
++{
++	uint32_t off;
++
++	restore(SUNXI_SYSCON_BASE, saved_syscon, 0, sizeof(saved_syscon));
++	ccu_restore();
++	for (off = 0U; off < sizeof(saved_r_prcm); off += 4U)
++		if (off != R_PRCM_NMI_PENDING && off != R_PRCM_SEC_SWITCH)
++			mmio_write_32(SUNXI_R_PRCM_BASE + off, saved_r_prcm[off / 4U]);
++	/* Without this write the PMIC interrupt never comes after a cold start. */
++	mmio_write_32(SUNXI_R_PRCM_BASE + R_PRCM_NMI_PENDING, 1);
++	pio_restore(SUNXI_R_PIO_BASE, saved_r_pio);
++	pio_restore(SUNXI_PIO_BASE, saved_pio);
++	timer_restore();
++	for (unsigned int i = 0U; i < ARRAY_SIZE(gated_blocks); i++) {
++		block_clock_on(&gated_blocks[i]);
++		block_restore(&gated_blocks[i]);
++		block_clock_back(&gated_blocks[i]);
++	}
++	dsbsy();
++}
++
++static uint32_t failures(void)
++{
++	return mmio_read_32(PS_COUNT_REG) & 0xffU;
++}
++
++/* Is the SPL that started this BL31 able to come back, and did it so far? */
++static bool possible(void)
++{
++	uint32_t count = mmio_read_32(PS_COUNT_REG);
++
++	return sunxi_system_suspend_available() &&
++	       (count >> 16) == PS_COUNT_MAGIC &&
++	       ((count >> 8) & 0xffU) == PS_SPL_VERSION &&
++	       (count & 0xffU) < PS_MAX_FAILURES;
++}
++
++/*
++ * On the way into SYSTEM_SUSPEND, data cache off, only this CPU running.
++ * Returns the flags for the stub: 0 for the sleep that keeps the power on.
++ */
++uint32_t sunxi_power_off_enter(uint32_t dram_type)
++{
++	uint32_t flags = armed;
++
++	armed = 0U;
++	power_was_off = false;
++	if (flags == 0U || !possible())
++		return 0U;
++	/* The SPL goes by the memo: a wrong type would destroy the contents. */
++	if (mmio_read_32(PS_MEMO_REG) != (PS_MEMO_MAGIC | dram_type))
++		return 0U;
++
++	/* If the machine stops here, the watchdog of Linux ends it. */
++	mmio_write_32(PS_STAGE_REG, 0x18);
++	if (sunxi_pmic_power_off_prepare() != 0) {
++		WARN("PSCI: PMIC not ready, the power stays on\n");
++		sunxi_pmic_power_off_finish();
++		return 0U;
++	}
++	mmio_write_32(PS_STAGE_REG, 0x19);
++	soc_save();
++
++	return flags;
++}
++
++/* On the way back to Linux. True if the power (or the chip) was off. */
++bool sunxi_power_off_finish(void)
++{
++	if (mmio_read_32(PS_MARK_REG) != PS_MARK_TRYING) {
++		/* A sleep with the power on, also when the PMIC did not cut it. */
++		sunxi_pmic_power_off_finish();
++		return false;
++	}
++
++	mmio_write_32(PS_MARK_REG, 0);
++	mmio_write_32(PS_STAGE_REG, 0x84);
++	/* The CPU voltage of Linux before its clock. */
++	sunxi_pmic_power_off_finish();
++	mmio_write_32(PS_STAGE_REG, 0x85);
++	soc_restore();
++	mmio_write_32(PS_STAGE_REG, 0x86);
++	sunxi_security_setup();
++	sunxi_program_rvbar();
++	gicv2_distif_init();
++	gicv2_pcpu_distif_init();
++	gicv2_cpuif_enable();
++	wdog_restore();
++	power_was_off = true;
++	mmio_write_32(PS_STAGE_REG, 0x87);
++
++	return true;
++}
++
++static void done(void)
++{
++	/* Only a watchdog that Linux did not have on: the one of the SPL. */
++	if (power_was_off && (saved_wdog_mode & BIT_32(0)) == 0U)
++		mmio_write_32(WDOG_MODE_REG, 0);
++	mmio_clrbits_32(PS_COUNT_REG, 0xffU);
++}
++
++static uintptr_t power_off_smc(uint32_t fid, u_register_t x1, u_register_t x2,
++			       u_register_t x3, u_register_t x4, void *cookie,
++			       void *handle, u_register_t flags)
++{
++	uint32_t bits = 0U;
++
++	switch (fid) {
++	case PS_SMC_STATUS:
++		if (possible())
++			bits |= PS_STATUS_POSSIBLE;
++		if (armed != 0U)
++			bits |= PS_STATUS_ARMED;
++		if (power_was_off)
++			bits |= PS_STATUS_POWER_WAS_OFF;
++		SMC_RET4(handle, PS_STATUS_MAGIC, bits, failures(),
++			 mmio_read_32(PS_STAGE_REG));
++	case PS_SMC_ARM:
++		if (x1 != 1U && x1 != 2U)
++			SMC_RET1(handle, PS_ERR_INVALID);
++		if (!possible())
++			SMC_RET1(handle, PS_ERR_NOT_POSSIBLE);
++		armed = x1 == 1U ? SUNXI_SUSPEND_FLAG_POWER_OFF :
++				   SUNXI_SUSPEND_FLAG_POWER_OFF_TEST;
++		SMC_RET1(handle, 0);
++	case PS_SMC_DISARM:
++		armed = 0U;
++		SMC_RET1(handle, 0);
++	case PS_SMC_DONE:
++		done();
++		SMC_RET1(handle, 0);
++	default:
++		SMC_RET1(handle, SMC_UNK);
++	}
++}
++
++static int32_t power_off_setup(void)
++{
++	/* The SPL and the stub use the end of the memory reserved for BL31. */
++	CASSERT(PS_BLOCK + PS_BLOCK_SIZE <= BL31_LIMIT, assert_ps_block_fits);
++	return BL31_END <= PS_BLOCK ? 0 : 1;
++}
++
++DECLARE_RT_SVC(sunxi_power_off, OEN_SIP_START, OEN_SIP_END, SMC_TYPE_FAST,
++	       power_off_setup, power_off_smc);
+diff --git a/plat/allwinner/sun50i_h616/sunxi_suspend.c b/plat/allwinner/sun50i_h616/sunxi_suspend.c
+--- a/plat/allwinner/sun50i_h616/sunxi_suspend.c
++++ b/plat/allwinner/sun50i_h616/sunxi_suspend.c
+@@ -54,6 +54,7 @@
+ static bool suspend_available;
+ static const uint8_t *stub_start;
+ static size_t stub_len;
++static uint32_t stub_dram_type;
+ static uintptr_t warm_entrypoint;
+ 
+ static struct sunxi_suspend_params *sram_params(void)
+@@ -111,6 +112,7 @@
+ 
+ 		stub_start = stubs[i].start;
+ 		stub_len = size;
++		stub_dram_type = params.dram_type;
+ 		warm_entrypoint = entrypoint;
+ 		suspend_available = true;
+ 
+@@ -134,11 +136,13 @@
+ void __dead2 sunxi_system_suspend_enter(void)
+ {
+ 	struct sunxi_suspend_params *params = sram_params();
++	uint32_t power_off = sunxi_power_off_enter(stub_dram_type);
+ 
+ 	memcpy((void *)SUNXI_SUSPEND_STUB_BASE, stub_start, stub_len);
+ 
+ 	params->resume_entry = warm_entrypoint;
+-	params->flags = 0U;
++	params->cold_entry = (uint32_t)(uintptr_t)sunxi_power_off_resume_entry;
++	params->flags = power_off;
+ #if SUNXI_SUSPEND_DEBUG
+ 	params->flags |= SUNXI_SUSPEND_FLAG_DEBUG_UART;
+ #endif
+@@ -154,12 +158,21 @@
+ {
+ 	const struct sunxi_suspend_params *params = sram_params();
+ 
++	/* After a power-off the SRAM holds the SPL, not the stub. */
++	if (sunxi_power_off_finish()) {
++		NOTICE("PSCI: Resumed from power-off sleep\n");
++		return;
++	}
++
+ 	switch (params->status) {
+ 	case SUNXI_SUSPEND_STATUS_OK:
+ 		NOTICE("PSCI: Resumed from system suspend (wake IRQ %u, DRAM 0x%llx, cfg 0x%x)\n",
+ 		       params->wake_irq, (unsigned long long)params->dram_size,
+ 		       params->dram_cfg);
+ 		break;
++	case SUNXI_SUSPEND_STATUS_STAYED_ON:
++		WARN("PSCI: Resumed from system suspend, the power was not cut\n");
++		break;
+ 	case SUNXI_SUSPEND_STATUS_ERR_CONFIG:
+ 		WARN("PSCI: System suspend skipped: unexpected DRAM configuration\n");
+ 		break;
+diff --git a/plat/allwinner/sun50i_h616/sunxi_suspend_stub.S b/plat/allwinner/sun50i_h616/sunxi_suspend_stub.S
+--- a/plat/allwinner/sun50i_h616/sunxi_suspend_stub.S
++++ b/plat/allwinner/sun50i_h616/sunxi_suspend_stub.S
+@@ -6,6 +6,7 @@
+ 
+ #include <arch.h>
+ #include <asm_macros.S>
++#include <sunxi_def.h>
+ 
+ 	.globl	sunxi_suspend_stub_start
+ 	.globl	sunxi_suspend_stub_end
+@@ -14,6 +15,7 @@
+ 	.globl	sunxi_suspend_stub2_end
+ #endif
+ 	.globl	sunxi_suspend_jump
++	.globl	sunxi_power_off_resume_entry
+ 
+ 	.section .rodata.sunxi_suspend_stub, "a"
+ 	.align	3
+@@ -46,3 +48,31 @@
+ 	isb
+ 	br	x19
+ endfunc sunxi_suspend_jump
++
++/* -----------------------------------------------------------------
++ * void sunxi_power_off_resume_entry(void)
++ *
++ * QingOS: the SPL jumps here at EL3 after the power-off sleep, with DRAM
++ * back and the MMU and the data cache off. Put the few registers that a
++ * reset sets otherwise in place, then take the PSCI warm boot path.
++ * From nuubOS (BSD-3-Clause).
++ * -----------------------------------------------------------------
++ */
++func sunxi_power_off_resume_entry
++	msr	daifset, #(DAIF_FIQ_BIT | DAIF_IRQ_BIT | DAIF_ABT_BIT | DAIF_DBG_BIT)
++	mov_imm	x1, 0x0700010c
++	mov	w0, #0x83
++	str	w0, [x1]
++	mov_imm	x0, SUNXI_OSC24M_CLK_IN_HZ
++	msr	cntfrq_el0, x0
++	mrs	x0, sctlr_el3
++	mov_imm	x1, (SCTLR_M_BIT | SCTLR_C_BIT | SCTLR_A_BIT)
++	bic	x0, x0, x1
++	msr	sctlr_el3, x0
++	isb
++	ic	iallu
++	tlbi	alle3
++	dsb	sy
++	isb
++	b	bl31_warm_entrypoint
++endfunc sunxi_power_off_resume_entry

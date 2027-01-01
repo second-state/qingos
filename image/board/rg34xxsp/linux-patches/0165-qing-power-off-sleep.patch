@@ -1,0 +1,296 @@
+QingOS：断电睡，内核的部分。
+
+/sys/kernel/qing_power_off/：问固件会不会、要一次、看失败次数。
+断过电以后，USB 口 0 的 PHY 和 musb 重新设置。没断过电，走的路和以前一样。
+
+SPDX-License-Identifier: GPL-2.0
+
+diff --git a/drivers/phy/allwinner/phy-sun4i-usb.c b/drivers/phy/allwinner/phy-sun4i-usb.c
+--- a/drivers/phy/allwinner/phy-sun4i-usb.c
++++ b/drivers/phy/allwinner/phy-sun4i-usb.c
+@@ -26,7 +26,9 @@
+ #include <linux/phy/phy.h>
+ #include <linux/phy/phy-sun4i-usb.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/power_supply.h>
++#include <linux/qing_power_off.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/reset.h>
+ #include <linux/spinlock.h>
+@@ -1079,12 +1081,43 @@
+ };
+ MODULE_DEVICE_TABLE(of, sun4i_usb_phy_of_match);
+ 
++/*
++ * After the power-off sleep the registers of PHY 0 are at their reset
++ * values. The host controllers set their PHYs up again when they resume;
++ * PHY 0 stays initialised because musb holds it. Set it up again.
++ */
++static int sun4i_usb_phy_resume(struct device *dev)
++{
++	struct sun4i_usb_phy_data *data = dev_get_drvdata(dev);
++	struct sun4i_usb_phy *phy = &data->phys[0];
++	int ret;
++
++	if (!qing_power_was_off() || !data->phy0_init)
++		return 0;
++
++	mutex_lock(&phy->phy->mutex);
++	ret = sun4i_usb_phy_init(phy->phy);
++	if (!ret) {
++		/* The clocks were on already: drop the second reference. */
++		if (data->cfg->needs_phy2_siddq)
++			clk_disable_unprepare(data->phys[2].clk);
++		clk_disable_unprepare(phy->clk2);
++		clk_disable_unprepare(phy->clk);
++	}
++	mutex_unlock(&phy->phy->mutex);
++
++	return ret;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sun4i_usb_phy_pm_ops, NULL, sun4i_usb_phy_resume);
++
+ static struct platform_driver sun4i_usb_phy_driver = {
+ 	.probe = sun4i_usb_phy_probe,
+ 	.remove = sun4i_usb_phy_remove,
+ 	.driver = {
+ 		.of_match_table= sun4i_usb_phy_of_match,
+ 		.name = "sun4i-usb-phy",
++		.pm = pm_sleep_ptr(&sun4i_usb_phy_pm_ops),
+ 	}
+ };
+ module_platform_driver(sun4i_usb_phy_driver);
+diff --git a/drivers/soc/sunxi/Makefile b/drivers/soc/sunxi/Makefile
+--- a/drivers/soc/sunxi/Makefile
++++ b/drivers/soc/sunxi/Makefile
+@@ -2,3 +2,4 @@
+ obj-$(CONFIG_SUNXI_MBUS) +=	sunxi_mbus.o
+ obj-$(CONFIG_SUNXI_SRAM) +=	sunxi_sram.o
+ obj-y +=	qing_pm_crumbs.o
++obj-y +=	qing_power_off.o
+diff --git a/drivers/soc/sunxi/qing_power_off.c b/drivers/soc/sunxi/qing_power_off.c
+--- a/drivers/soc/sunxi/qing_power_off.c
++++ b/drivers/soc/sunxi/qing_power_off.c
+@@ -0,0 +1,186 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * QingOS: ask the firmware for a power-off sleep.
++ *
++ * The next suspend to RAM then also cuts the power of the chip. The memory
++ * stays in self-refresh and only the power key wakes the machine. BL31 does
++ * the work (tfa-patches/, sunxi_power_off.c) and takes the request over an
++ * SMC. A request is good for one suspend.
++ *
++ * /sys/kernel/qing_power_off/
++ *  status      "unsupported", "blocked", "ready" or "armed"
++ *  arm         write 1: power off, test: reset instead, 0: take it back
++ *  failures    wake-ups that failed in a row; 2 is "blocked"; write 0 to clear
++ *  last_sleep  "none", "power-on" or "power-off", since this boot
++ *  last_step   the step that the firmware wrote last before this boot
++ */
++
++#include <linux/arm-smccc.h>
++#include <linux/kobject.h>
++#include <linux/of.h>
++#include <linux/printk.h>
++#include <linux/qing_power_off.h>
++#include <linux/suspend.h>
++#include <linux/syscore_ops.h>
++#include <linux/sysfs.h>
++
++/* Keep in step with sunxi_power_off.c. */
++#define PS_SMC_STATUS		0x82005100
++#define PS_SMC_ARM		0x82005101
++#define PS_SMC_DISARM		0x82005102
++#define PS_SMC_DONE		0x82005103
++#define PS_STATUS_MAGIC		0x51505331
++#define PS_STATUS_POSSIBLE	BIT(0)
++#define PS_STATUS_ARMED		BIT(1)
++#define PS_STATUS_POWER_WAS_OFF	BIT(2)
++
++static bool was_off;
++static const char *last_sleep = "none";
++static u32 last_step;
++
++static bool ps_status(struct arm_smccc_res *res)
++{
++	arm_smccc_1_1_smc(PS_SMC_STATUS, res);
++	return (u32)res->a0 == PS_STATUS_MAGIC;
++}
++
++static int ps_call(u32 fid, u32 arg)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_1_1_smc(fid, arg, &res);
++	return (int)res.a0;
++}
++
++bool qing_power_was_off(void)
++{
++	return was_off;
++}
++
++static ssize_t status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
++{
++	struct arm_smccc_res res;
++	const char *s = "unsupported";
++
++	if (ps_status(&res))
++		s = res.a1 & PS_STATUS_ARMED ? "armed" :
++		    res.a1 & PS_STATUS_POSSIBLE ? "ready" : "blocked";
++	return sysfs_emit(buf, "%s\n", s);
++}
++
++static ssize_t arm_store(struct kobject *kobj, struct kobj_attribute *attr,
++			 const char *buf, size_t count)
++{
++	struct arm_smccc_res res;
++	int ret;
++
++	if (!ps_status(&res))
++		return -EOPNOTSUPP;
++	if (sysfs_streq(buf, "0"))
++		ret = ps_call(PS_SMC_DISARM, 0);
++	else if (sysfs_streq(buf, "1"))
++		ret = ps_call(PS_SMC_ARM, 1);
++	else if (sysfs_streq(buf, "test"))
++		ret = ps_call(PS_SMC_ARM, 2);
++	else
++		return -EINVAL;
++	return ret ? -EPERM : count;
++}
++
++static ssize_t failures_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
++{
++	struct arm_smccc_res res;
++
++	if (!ps_status(&res))
++		return -EOPNOTSUPP;
++	return sysfs_emit(buf, "%u\n", (u32)res.a2);
++}
++
++static ssize_t failures_store(struct kobject *kobj, struct kobj_attribute *attr,
++			      const char *buf, size_t count)
++{
++	struct arm_smccc_res res;
++
++	if (!sysfs_streq(buf, "0"))
++		return -EINVAL;
++	if (!ps_status(&res))
++		return -EOPNOTSUPP;
++	return ps_call(PS_SMC_DONE, 0) ? -EIO : count;
++}
++
++static ssize_t last_sleep_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%s\n", last_sleep);
++}
++
++static ssize_t last_step_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "0x%x\n", last_step);
++}
++
++static struct kobj_attribute status_attr = __ATTR_RO(status);
++static struct kobj_attribute arm_attr = __ATTR_WO(arm);
++static struct kobj_attribute failures_attr = __ATTR_RW(failures);
++static struct kobj_attribute last_sleep_attr = __ATTR_RO(last_sleep);
++static struct kobj_attribute last_step_attr = __ATTR_RO(last_step);
++
++static struct attribute *ps_attrs[] = {
++	&status_attr.attr, &arm_attr.attr, &failures_attr.attr,
++	&last_sleep_attr.attr, &last_step_attr.attr, NULL,
++};
++static const struct attribute_group ps_group = { .attrs = ps_attrs };
++
++/* Right after the firmware came back, before any device resumes. */
++static void ps_resume(void *data)
++{
++	struct arm_smccc_res res;
++
++	was_off = ps_status(&res) && (res.a1 & PS_STATUS_POWER_WAS_OFF);
++	last_sleep = was_off ? "power-off" : "power-on";
++}
++
++static const struct syscore_ops ps_syscore_ops = { .resume = ps_resume };
++static struct syscore ps_syscore = { .ops = &ps_syscore_ops };
++
++static int ps_pm_event(struct notifier_block *nb, unsigned long event, void *data)
++{
++	if (event != PM_POST_SUSPEND)
++		return NOTIFY_DONE;
++	/* The suspend may have stopped before it reached the firmware. */
++	ps_call(PS_SMC_DISARM, 0);
++	if (was_off) {
++		/* All devices are back: stops the watchdog, clears the failures. */
++		ps_call(PS_SMC_DONE, 0);
++		was_off = false;
++		pr_info("qing_power_off: back from power-off sleep\n");
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block ps_pm_nb = { .notifier_call = ps_pm_event };
++
++static int __init ps_init(void)
++{
++	struct arm_smccc_res res;
++	struct kobject *dir;
++	int ret;
++
++	if (!of_machine_is_compatible("allwinner,sun50i-h700"))
++		return 0;
++	dir = kobject_create_and_add("qing_power_off", kernel_kobj);
++	if (!dir)
++		return -ENOMEM;
++	ret = sysfs_create_group(dir, &ps_group);
++	if (ret) {
++		kobject_put(dir);
++		return ret;
++	}
++	/* With an older BL31 only "status" says something. */
++	if (!ps_status(&res))
++		return 0;
++	last_step = res.a3;
++	register_syscore(&ps_syscore);
++	register_pm_notifier(&ps_pm_nb);
++	return 0;
++}
++late_initcall(ps_init);
+diff --git a/drivers/usb/musb/sunxi.c b/drivers/usb/musb/sunxi.c
+--- a/drivers/usb/musb/sunxi.c
++++ b/drivers/usb/musb/sunxi.c
+@@ -17,6 +17,7 @@
+ #include <linux/of.h>
+ #include <linux/phy/phy-sun4i-usb.h>
+ #include <linux/platform_device.h>
++#include <linux/qing_power_off.h>
+ #include <linux/reset.h>
+ #include <linux/soc/sunxi/sunxi_sram.h>
+ #include <linux/usb/musb.h>
+@@ -302,6 +303,10 @@
+ 
+ 	glue->musb = musb;
+ 
++	/* Set at probe only; lost in the power-off sleep. */
++	if (qing_power_was_off())
++		writeb(SUNXI_MUSB_VEND0_PIO_MODE, musb->mregs + SUNXI_MUSB_VEND0);
++
+ 	/* musb_core does not call us in a balanced manner */
+ 	if (test_and_set_bit(SUNXI_MUSB_FL_ENABLED, &glue->flags))
+ 		return;
+diff --git a/include/linux/qing_power_off.h b/include/linux/qing_power_off.h
+--- a/include/linux/qing_power_off.h
++++ b/include/linux/qing_power_off.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_QING_POWER_OFF_H
++#define _LINUX_QING_POWER_OFF_H
++
++/* During a system resume: did the chip lose its power in this sleep? */
++bool qing_power_was_off(void);
++
++#endif

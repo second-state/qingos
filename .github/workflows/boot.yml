@@ -57,7 +57,7 @@ jobs:
         name: 失败了把要紧的几行放进批注（日志下载不到的时候靠 API 读它）
         run: |
           for f in image/out/boot.log image/out/fetch.log; do
-            [ -f "$f" ] && { echo "== $f"; head -40 "$f"; echo "……"; tail -40 "$f"; }
+            [ -f "$f" ] && { echo "== $f"; head -40 "$f"; echo "……"; grep -a "https\?://" "$f" | head -20; echo "……"; tail -40 "$f"; }
           done
           for f in image/out/build.log image/out/smoke.log image/out/build-web.log image/out/fetch-run.log image/out/unoq/build.log image/out/unoq/smoke.log; do
             [ -f "$f" ] || continue

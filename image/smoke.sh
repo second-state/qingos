@@ -63,7 +63,7 @@ feed() {
   printf '/resolve github.com\n'; sleep 3
   printf '/fetch http://10.0.2.2:8765/hello.txt\n'; sleep 4
   if [ -n "${SMOKE_TLS:-}" ]; then
-    printf '/fetch https://api.github.com/zen\n'; sleep 8
+    printf '/fetch https://example.com/\n'; sleep 8
   fi
   printf '/ps\n';               sleep 2
   if [ -n "$DEV" ]; then
@@ -233,7 +233,7 @@ expect "online: eth0 10.0.2.15/24 gateway 10.0.2.2 DNS 10.0.2.3"
 expect "github.com → "
 expect "$TOKEN"
 if [ -n "${SMOKE_TLS:-}" ]; then
-  expect "https://api.github.com/zen → 200 OK"
+  expect "https://example.com/ → 200 OK"
 fi
 echo "== 整台机器只有我们的进程"
 expect "/init"

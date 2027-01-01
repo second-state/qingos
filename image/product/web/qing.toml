@@ -1,3 +1,7 @@
 # 参考产品：系统 agent 能读网页（ADR 0092）。image/fetch-test.sh 用它。
 
 [web]
+# 正文取不到的网页，交给浏览器进程跑脚本。
+render = true
+
+[browser]

@@ -2865,3 +2865,13 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
 - 真后端在 dragon 的 Mac Studio 上试了一次（`search_real`，新加坡区，`qwen3.7-plus`）：7.9 秒，7 个网页，输入 1456、输出 556 token。
   不带工作区名的旧地址能用。回答是 Markdown，比问的多，靠对话模型再说短。7.9 秒念给人听偏慢，还没想办法。
 - 没验：真的对话模型接着用搜到的东西、板子。
+
+## 2027-01-01 系统 agent 能读要跑脚本的网页了（ADR 0092 第 5 步）
+
+- Gloria 加了 `Page::shown_html`：页上看得见的内容，写成简单的 HTML。QingOS 拿它过一遍原来抽正文的程序，不另写一套。
+- `qbrowser --read` 是给 agent 开的那种：不画，不载入字体，不取图。静下来以后交一次内容。
+- `qing.fetch` 直接取到的正文不到 200 字、网页又有脚本时用它。配置要写 `render = true` 和 `[browser]`，只有验收用的 `image/product/web` 写了。
+- 登录页优先：人要登录时，正在读的停下。
+- 一页同时要取的多于 32 个时，多的改成排队，以前直接回错。登录页也跟着变了。
+- 验了：单元测试；`image/fetch-test.sh`（x86_64）。假网页的脚本先去连内网，没连上；它再取自己的数据写上去，读到了。一个网页 3 到 4 秒，进程最多用 21 MB。假网页很小，真网页会多得多。
+- 没验：真网站、真模型、Long Mini 上的内存和用时、arm64。登录页的 `image/weblogin-test.sh` 没重跑，只跑了 `crates/qbrowser` 的测试。

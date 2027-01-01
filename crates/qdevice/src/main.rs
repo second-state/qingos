@@ -407,7 +407,7 @@ async fn main() -> Result<()> {
     };
     // 读网页（ADR 0092）：配置写了 [web] 才有。
     if let Some(w) = &cfg.web {
-        match qmcp::fetch::Fetch::new(w.clone(), bus.clone()) {
+        match qmcp::fetch::Fetch::new(w.clone(), cfg.browser.clone(), cfg.device.language == "en", bus.clone()) {
             Ok(f) => registry.add(f),
             Err(e) => eprintln!("[web] not available: {e:#}"),
         }

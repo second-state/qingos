@@ -27,8 +27,8 @@ jobs:
           }
       - run: cargo test -p qcore # qapp 在 qingos-sdk 里，那边测
   boot:
-    # 钉在 24.04：ubuntu-latest 变成 26.04 以后（GCC 15、QEMU 10.2），x86 的内核起来一行都不输出（2027-01-01，原因还没查）。
-    runs-on: ubuntu-24.04
+    # 钉住版本：ubuntu-latest 换系统时，编译器和 QEMU 会跟着变，红了分不清是谁的事。
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -40,7 +40,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: image/out/linux
-          key: kernel-24.04-${{ hashFiles('image/kernel-version.sh', 'image/kernel.config') }}
+          key: kernel-26.04-${{ hashFiles('image/kernel-version.sh', 'image/kernel.config') }}
       - name: 边界 lint：系统本体里不许出现 app 的词
         run: python3 scripts/boundary-lint.py
       - name: 日志 lint：设备上的日志写英文

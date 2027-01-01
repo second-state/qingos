@@ -178,8 +178,12 @@ if [ ! -f "$SRC/Makefile" ]; then
   git clone -q --depth 1 --branch "$VERSION" https://github.com/torvalds/linux "$SRC"
 fi
 
+# 解压内核的那段代码（arch/x86/boot/compressed）自己不写 -march，跟着 GCC 的默认走。Ubuntu 的 amd64v3 包里，
+# GCC 默认按 x86-64-v3 编：那段代码带上 BMI2 指令，QEMU 的 Nehalem 不认识，一行没输出就停了（2027-01-01）。
+# 放在 CC 里，内核自己写的 -march 在后面，照样算数。
+KCC="${CROSS_COMPILE:-}gcc -march=x86-64"
 echo "   配置：allnoconfig + $(basename "$CONFIG")"
-make -s -C "$SRC" KCONFIG_ALLCONFIG="$CONFIG" allnoconfig
+make -s -C "$SRC" CC="$KCC" KCONFIG_ALLCONFIG="$CONFIG" allnoconfig
 
 # 配置里写了的选项必须都开着，少一个就是依赖没满足，别悄悄过去。
 missing=0
@@ -194,7 +198,7 @@ done < "$CONFIG"
 
 JOBS=${JOBS:-$(nproc)}
 echo "   编译（-j$JOBS）"
-make -s -C "$SRC" -j"$JOBS" bzImage
+make -s -C "$SRC" CC="$KCC" -j"$JOBS" bzImage
 cp "$SRC/arch/x86/boot/bzImage" "$OUT/vmlinuz"
 kernel_stamp "$OUT/vmlinuz" "$CONFIG" "$HERE/kernel-version.sh"
 echo "   vmlinuz $(du -h "$OUT/vmlinuz" | cut -f1)，$(grep -c '=y' "$SRC/.config") 个选项"

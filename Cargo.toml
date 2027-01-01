@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/qlog",
     "crates/qcore",
     "crates/qnet",
     "crates/qmcp",

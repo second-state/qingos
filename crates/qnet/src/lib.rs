@@ -15,6 +15,9 @@
 //! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
 //! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
 
+#[macro_use]
+extern crate qlog;
+
 // 底座的网络（网卡、DHCP、路由、mDNS）直接用 Linux 的 ioctl 和 socket 选项。别的系统（Mac 上跑模拟器）
 // 只有解析和 HTTP 客户端，联网走系统的。
 pub mod ap;

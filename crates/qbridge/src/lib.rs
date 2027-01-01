@@ -25,6 +25,9 @@
 //!
 //! 传输层可换：串口（真机）、伪终端 / socket（测试）、stdio（模拟器）。
 
+#[macro_use]
+extern crate qlog;
+
 pub use qbody::frame;
 pub mod body;
 pub mod link;

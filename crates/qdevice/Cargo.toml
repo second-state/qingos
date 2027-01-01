@@ -11,6 +11,7 @@ name = "qing"
 path = "src/main.rs"
 
 [dependencies]
+qlog = { path = "../qlog" }
 qcore = { path = "../qcore" }
 tokio.workspace = true
 anyhow.workspace = true

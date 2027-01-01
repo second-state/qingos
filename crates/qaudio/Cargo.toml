@@ -11,6 +11,7 @@ name = "qaudio"
 path = "src/bin/qaudio.rs"
 
 [dependencies]
+qlog = { path = "../qlog" }
 serde_json.workspace = true
 anyhow.workspace = true
 hound = "3"

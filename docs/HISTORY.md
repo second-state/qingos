@@ -2882,3 +2882,13 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
   内核解压自己的那段代码没写 `-march`，就带上了 BMI2 指令。没有 KVM 时 QEMU 模拟的是 Nehalem，不认识它们，一行没输出就停了。
 - 修法：`image/get-kernel.sh` 编 x86 的内核时，`CC` 里写 `-march=x86-64`。内核源码不改。
 - CI 的 `boot` 换回 26.04，写明版本，不写 `ubuntu-latest`。
+
+## 2027-01-01 日志一条一次写完，CI 的音频那一步出错就变红
+
+- CI 的 `unoq` 里，音频进程就绪那一条时好时坏。音频进程没有问题，是日志被插断了：标准库的 `eprintln!` 一条分几次写，
+  运行时和音频进程又写同一条管子。
+- 加了 crate `qlog`，里面的 `eprintln!` 拼好了一次写。设备上的 crate 都换成它，`scripts/log-lint.py` 查漏写的。
+- qinit 抄日志时，读满一块后留着末尾的半行，和后半行一起写。几个线程往控制台写时排队。
+- CI 那一步去掉 `continue-on-error`，加 `pipefail`。时限从 1600 秒改到 400 秒：过的那些次，5 到 7 秒就就绪。
+- 这一步不验喇叭：QEMU 里没有 `desk` 的声卡。
+- 没上板。

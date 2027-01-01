@@ -58,6 +58,9 @@
 //! `--call-fd` 是运行时给的一条 unix 数据报 socket（socketpair），一条消息一帧：16 kHz、单声道、16 位小端，20 ms。
 //! 整屏 app 的声音（ADR 0030）也走这条：前面多一个字节 `G`，长度是单数。它和要放的话混在一起放，不排队。
 
+#[macro_use]
+extern crate qlog;
+
 use anyhow::{Context, Result};
 use qaudio::alsa::{self, Direction, Pcm};
 use qaudio::barge::{Barge, Far};

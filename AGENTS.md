@@ -17,6 +17,7 @@ QingOS 是基于 Linux 内核的 agentic 操作系统：内核之上是自己的
   提交前 `git diff` 看一眼。升级包的签名私钥在 dragon 的 Mac 上（`~/.config/qing/ota-signing.key`）。
 - **"app" 这个名字保留**，文档和代码里都用小写 app。"能力"指 app 提供的一个动作，不指 app 本身。
 - **日志写英文**（ADR 0085）：内容（人说的话、能力的一句总结）照原样。人在界面上也看得到的错误用 `qcore::said::both` 写中英两句。`python3 scripts/log-lint.py` 必须干净。
+  设备上的 crate 在根文件里写 `#[macro_use] extern crate qlog;`：它的 `eprintln!` 一条日志一次写完，别的进程的日志插不到中间。
 - **运行时不认任何 app 的词**（灯、外卖、航班……只能出现在 apps/ 里）：`python3 scripts/boundary-lint.py` 必须干净。
 - 提交信息用中文，说"为什么"；每个 commit 末尾带 `Co-Authored-By` 和 `Claude-Session` 两行（新会话换成自己的）。
 - 做之前不问，做完说结果；只有不可逆、两边都说得通的决定才停下来问。
@@ -164,7 +165,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 
 qtypes、qapp、qfull 在 ../qingos-sdk · crates/qcore（总线、大脑 mind、守门 guard、存储 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
-qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbody（身体接口的帧和消息）· qmotion（运动进程）· qbridge（MCU 的桥、SWD、身体接口的运行时这头）· full-block（验整屏页的测试 app；做游戏的工具在 ~/workspace/vibeplay-sdk）·
+qlog（打日志的 `eprintln!`）· qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbody（身体接口的帧和消息）· qmotion（运动进程）· qbridge（MCU 的桥、SWD、身体接口的运行时这头）· full-block（验整屏页的测试 app；做游戏的工具在 ~/workspace/vibeplay-sdk）·
 apps/（agenda、list 两个真 app，README 里有谁预装；samples/ 是七个样板，共用 qcaps 一个模块）· agent/（系统 agent 的提示词）·
 image/（镜像、QEMU、验收脚本）· firmware/（MCU 和 Atom 的固件）· demo-day.{txt,sh}（七场景）
 

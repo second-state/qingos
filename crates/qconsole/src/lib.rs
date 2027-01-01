@@ -6,6 +6,9 @@
 //! 安全：只在局域网；第一次打开要输配对口令（开机随机六位数，屏上和串口上看，不进日志，ADR 0080）；key 写进设备上的文件，
 //! 不回显；网页上的三个键算不算确认由 `[console] keys` 决定——板子上 MCU 接好之后关掉它。
 
+#[macro_use]
+extern crate qlog;
+
 mod http;
 pub mod debug;
 pub mod qdb;

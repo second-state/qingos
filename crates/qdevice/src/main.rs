@@ -4,6 +4,9 @@
 //! 打字代替说话；`/a` `/b` `/c` 是三个实体键；`/notice 门口有人` 替外设报事；`/quit` 退出（设备上就是关机）。
 //! `--script 文件` 按脚本回放，用来演示和测试。
 
+#[macro_use]
+extern crate qlog;
+
 use anyhow::{Context, Result};
 use qcore::{Bus, Button, Config, Event, KeyPad, Keys, RingState, Runtime, Store};
 use std::io::{BufRead, Write};

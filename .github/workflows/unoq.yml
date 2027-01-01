@@ -28,9 +28,8 @@ jobs:
         run: cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb qrb2210-arduino-imola-host.dtb qrb2210-arduino-imola-screen.dtb > SHA256SUMS
       - name: 同一个内核和 initramfs 先在 QEMU virt 里开机
         run: set -o pipefail; ARCH=arm64 KEEP=1 BOOT_WAIT=60 TIMEOUT=420 image/smoke.sh 2>&1 | tee image/out/unoq/smoke.log
-      - name: 板子镜像的音频进程（声卡和断句；全模拟很慢，先不算失败）
-        continue-on-error: true
-        run: ARCH=arm64 MEM=3G TIMEOUT=4800 image/voice-test.sh 2>&1 | tee image/out/unoq/voice-run.log | tail -40
+      - name: 板子镜像的音频进程（按键和断句；不验喇叭，QEMU 里没有桌屏的声卡）
+        run: set -o pipefail; ARCH=arm64 MEM=3G TIMEOUT=600 SLOW_ARM64=1 image/voice-test.sh 2>&1 | tee image/out/unoq/voice-run.log
       - if: always()
         name: 语音那步的结果放进批注（成败都看得见；一步最多十条，所以串口记录放前面）
         run: |
@@ -44,7 +43,7 @@ jobs:
       - if: failure()
         name: 失败了把要紧的几行放进批注（日志下载不到的时候靠 API 读它）
         run: |
-          for f in image/out/build.log image/out/smoke.log image/out/unoq/build.log image/out/unoq/smoke.log; do
+          for f in image/out/build.log image/out/smoke.log image/out/unoq/build.log image/out/unoq/smoke.log image/out/unoq/voice-run.log; do
             [ -f "$f" ] || continue
             grep -aE "FAIL|error|panick|undefined reference|cannot find|not found|没通|失败" "$f" | sed "s/\x1b\[[0-9;]*m//g" | tail -40 | while IFS= read -r l; do echo "::error title=$f::$l"; done
             tail -8 "$f" | while IFS= read -r l; do echo "::warning title=$f tail::$l"; done
@@ -53,7 +52,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: unoq-boot-log
-          path: image/out/unoq/boot.log
+          path: |
+            image/out/unoq/boot.log
+            image/out/unoq/voice.log
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:

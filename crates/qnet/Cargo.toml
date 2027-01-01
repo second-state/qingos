@@ -7,6 +7,7 @@ license.workspace = true
 description = "擎 · 底座里的网络：网卡配置、DHCP、DNS，纯 Rust，不带任何 C 库"
 
 [dependencies]
+qlog = { path = "../qlog" }
 tokio = { workspace = true, features = ["net", "time", "rt", "macros", "sync"] }
 anyhow.workspace = true
 chrono.workspace = true

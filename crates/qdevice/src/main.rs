@@ -73,6 +73,10 @@ async fn main() -> Result<()> {
     if argv.get(1).map(String::as_str) == Some("app") {
         return appcmd::run(&argv[2..]).await;
     }
+    // `qing read-page`：从一个网页里抽正文，跑在隔离的进程里（ADR 0092）。运行时自己起它。
+    if argv.get(1).map(String::as_str) == Some("read-page") {
+        return qmcp::reader::run();
+    }
     // `qing ota keygen/sign`：出升级包的工具。
     if argv.get(1).map(String::as_str) == Some("ota") {
         return otacmd::run(&argv[2..]);
@@ -401,6 +405,13 @@ async fn main() -> Result<()> {
         },
         None => None,
     };
+    // 读网页（ADR 0092）：配置写了 [web] 才有。
+    if let Some(w) = &cfg.web {
+        match qmcp::fetch::Fetch::new(w.clone(), bus.clone()) {
+            Ok(f) => registry.add(f),
+            Err(e) => eprintln!("[web] not available: {e:#}"),
+        }
+    }
     // 每个 app 一个 wasm 模块（或者一个进程），由 app 总管起、停；登记簿和人格清单和守门人、大脑共用，装卸不用重启。
     let apps = qmcp::Apps::new(registry.clone(), rt.agents.clone(), bus.clone());
     boot("app", false);

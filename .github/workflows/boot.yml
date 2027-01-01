@@ -27,19 +27,20 @@ jobs:
           }
       - run: cargo test -p qcore # qapp 在 qingos-sdk 里，那边测
   boot:
-    runs-on: ubuntu-latest
+    # 钉在 24.04：ubuntu-latest 变成 26.04 以后（GCC 15、QEMU 10.2），x86 的内核起来一行都不输出（2027-01-01，原因还没查）。
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio flex bison bc libelf-dev libssl-dev mtools dosfstools squashfs-tools
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio flex bison bc libelf-dev libssl-dev mtools dosfstools squashfs-tools python3-fonttools
       - name: 内核源码和编译结果（按 kernel.config 缓存）
         uses: actions/cache@v4
         with:
           path: image/out/linux
-          key: kernel-v6.18-${{ hashFiles('image/kernel.config') }}
+          key: kernel-24.04-${{ hashFiles('image/kernel-version.sh', 'image/kernel.config') }}
       - name: 边界 lint：系统本体里不许出现 app 的词
         run: python3 scripts/boundary-lint.py
       - name: 日志 lint：设备上的日志写英文
@@ -48,12 +49,17 @@ jobs:
       - name: 七场景彩排（开发机模式，假模型假外网）
         run: ./demo-day.sh
       - run: rustup target add x86_64-unknown-linux-musl && sudo image/docker/musl-cc.sh
-      - run: image/build.sh 2>&1 | tee image/out/build.log
-      - run: KEEP=1 SMOKE_TLS=1 image/smoke.sh 2>&1 | tee image/out/smoke.log
+      - run: set -o pipefail; mkdir -p image/out && image/build.sh 2>&1 | tee image/out/build.log
+      - run: set -o pipefail; KEEP=1 SMOKE_TLS=1 image/smoke.sh 2>&1 | tee image/out/smoke.log
+      - name: 系统 agent 读网页：对着假网站，网页骗不出私事（ADR 0092）
+        run: set -o pipefail; PRODUCT=web image/build.sh > image/out/build-web.log 2>&1 && image/fetch-test.sh 2>&1 | tee image/out/fetch-run.log
       - if: failure()
         name: 失败了把要紧的几行放进批注（日志下载不到的时候靠 API 读它）
         run: |
-          for f in image/out/build.log image/out/smoke.log image/out/unoq/build.log image/out/unoq/smoke.log; do
+          for f in image/out/boot.log image/out/fetch.log; do
+            [ -f "$f" ] && { echo "== $f"; head -40 "$f"; echo "……"; grep -a "https\?://" "$f" | head -20; echo "……"; tail -40 "$f"; }
+          done
+          for f in image/out/build.log image/out/smoke.log image/out/build-web.log image/out/fetch-run.log image/out/unoq/build.log image/out/unoq/smoke.log; do
             [ -f "$f" ] || continue
             grep -aE "FAIL|error|panick|undefined reference|cannot find|not found|没通|失败" "$f" | sed "s/\x1b\[[0-9;]*m//g" | tail -40 | while IFS= read -r l; do echo "::error title=$f::$l"; done
             tail -8 "$f" | while IFS= read -r l; do echo "::warning title=$f tail::$l"; done

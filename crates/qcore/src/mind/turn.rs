@@ -85,6 +85,10 @@ impl Mind {
         if tidying {
             specs.retain(|s| crate::guard::TIDY_OK.contains(&s.name.as_str()));
         }
+        // 没人在场的回合不上网（ADR 0092）：不给模型看，免得它去试。守门人也拦。
+        if background {
+            specs.retain(|s| !crate::web::is_web(&s.name));
+        }
         // 人说的话落在当前项目上（ADR 0063 第 6 条）：开一轮，屏上画「在想」。改代码前工作区按轮给项目留一份。
         crate::project::begin_round();
         if let Some(dir) = Some(rec.key().to_string()).filter(|d| !d.is_empty() && !background) {
@@ -301,7 +305,7 @@ impl Mind {
                     self.bus.emit(Event::Calling { tool: call.name.clone(), args: call.args.clone() });
                 }
                 let called_at = std::time::Instant::now();
-                let done = hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await;
+                let done = hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &rec.seen(), &mut turn).await;
                 let ms = Some(called_at.elapsed().as_millis() as u64);
                 match done {
                     Call::Result(content) => result(messages, rec, call, content, ms),

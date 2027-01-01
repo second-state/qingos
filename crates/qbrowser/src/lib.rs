@@ -111,7 +111,7 @@ const MIN_WAIT_MS: f64 = 30.0;
 
 // 页能用多少。引擎的默认值是给桌面定的，比这个进程的内存上限（192 MB，运行时用 cgroup 设）还大。
 // 登录页很小：这些数给它留了几十倍的余量，加起来在进程的上限以内。引擎的数是估的，进程实际用的会多一些，多出来的靠 cgroup 兜住。
-/// 页的脚本的堆。Gloria 量过的登录页用 5 到 100 MB。
+/// 页的脚本的堆。量过的 25 个登录页里 22 个放得下（12-30）；知乎、discourse、中科大要 128 到 208 MB，放不下。
 const HEAP: usize = 96 << 20;
 /// 页的排版。Gloria 72ea5fb 起一个元素约 1.8 KB，这个数放得下一万多个元素，登录页小得多。
 /// 堆也随元素一起涨：设成 48 MB 时，页一次加五万个元素会先撞上进程的上限，引擎来不及停。
@@ -126,6 +126,9 @@ const WORKER_TASK: u64 = 500_000_000;
 const CANVAS: usize = 16 << 20;
 const MESSAGES: usize = 4 << 20;
 const BLOBS: usize = 8 << 20;
+/// 图片：文件和解开的像素（引擎的默认是 256 MiB）。放不下的图不画，页照常用。
+/// 设备小，dragon 觉得 64 MB 偏大（12-30）。量过 25 个存下的登录页：32 MB 时三页有图不画，页都照常用。
+const IMAGES: usize = 32 << 20;
 /// 最多几个 iframe。
 const FRAMES: usize = 8;
 /// 页用 `pushState` 存的东西（引擎的默认是 32 MiB）。登录页用不到几 KiB。
@@ -152,6 +155,28 @@ pub struct Browser {
     full: bool,
 }
 
+/// 引擎和脚本的报错里常带网址，要进日志。网址只留到主机名：登录页的地址里有设备的 MAC、会话号（ADR 0079）。
+/// 末尾的「:行:列」留着，查脚本用。
+fn hosts_only(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, url) = rest.split_at(at + 3);
+        let url = &url[..url.find(|c: char| c.is_whitespace() || "\"'`<>()".contains(c)).unwrap_or(url.len())];
+        let host = &url[..url.find(['/', '?', '#']).unwrap_or(url.len())];
+        out += before;
+        // `用户:口令@主机` 也只留主机。
+        out += host.rsplit('@').next().unwrap_or_default();
+        if host.len() < url.len() {
+            let path = url.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
+            out += "/…";
+            out += url[path.len()..].find(':').map_or("", |i| &url[path.len() + i..]);
+        }
+        rest = &rest[at + 3 + url.len()..];
+    }
+    out + rest
+}
+
 impl Browser {
     /// `fonts` 是字体文件或放字体的目录。`en` 是英文界面。
     /// 取不到系统的随机数就不开页：页拿它做会话号，不能是猜得到的。
@@ -171,6 +196,7 @@ impl Browser {
         page.set_worker_limit(WORKERS);
         page.set_worker_budget(WORKER_SLICE, WORKER_TASK);
         page.set_canvas_limit(CANVAS);
+        page.set_image_limit(IMAGES);
         page.set_message_limit(MESSAGES);
         page.set_blob_limit(BLOBS);
         page.set_frame_limit(FRAMES);
@@ -243,6 +269,7 @@ impl Browser {
                 PageEvent::NavigationCommitted { status, .. } => self.status = status,
                 PageEvent::LoadFinished { url } => self.out.borrow_mut().push(Out::Loaded { url, status: self.status }),
                 PageEvent::LoadFailed { url, .. } => self.out.borrow_mut().push(Out::Loaded { url, status: 0 }),
+                // 图片放不下是另一个事件（`ImageOutOfMemory`）：页还能用，不停它。
                 PageEvent::OutOfMemory { .. } => self.full = true,
                 _ => {}
             }
@@ -250,7 +277,7 @@ impl Browser {
         // 页的脚本出的错写到标准错误，运行时记进日志：登录不了时靠它查。控制台的普通输出不记（里面什么都可能有）。
         for e in self.page.take_log() {
             if e.level == gloria::page::LogLevel::Error {
-                eprintln!("script error: {}", e.text.chars().take(300).collect::<String>());
+                eprintln!("script error: {}", hosts_only(&e.text).chars().take(300).collect::<String>());
             }
         }
         let now = (self.page.url().to_string(), self.page.title().to_string(), pump.loading, self.page.can_go_back());
@@ -375,5 +402,23 @@ pub fn encode(m: Out) -> (Value, Vec<u8>) {
         Out::Loaded { url, status } => (json!({ "ev": "loaded", "url": url, "status": status }), Vec::new()),
         Out::Input { kind, value } => (json!({ "ev": "input", "kind": kind, "value": value }), Vec::new()),
         Out::Alert(text) => (json!({ "ev": "alert", "text": text }), Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hosts_only;
+
+    #[test]
+    fn links_in_errors_keep_only_the_host() {
+        for (text, want) in [
+            ("The script http://gw.test:8080/a.js?mac=52-54 did not load.", "The script http://gw.test:8080/… did not load."),
+            ("x is not defined\n    at f (https://gw.test/p/abc?sid=1:3:5)\n", "x is not defined\n    at f (https://gw.test/…:3:5)\n"),
+            ("https://me:pw@gw.test?t=1", "https://gw.test/…"),
+            ("http://gw.test 和 'http://b.test/#k'", "http://gw.test 和 'http://b.test/…'"),
+            ("没有网址", "没有网址"),
+        ] {
+            assert_eq!(hosts_only(text), want);
+        }
     }
 }

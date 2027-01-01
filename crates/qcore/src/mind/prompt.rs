@@ -173,7 +173,7 @@ impl Mind {
             let call = crate::types::ToolCall { id: String::new(), name: name.clone(), args: serde_json::json!({}) };
             let origin = if background { Origin::Event } else { Origin::Person };
             let stamp = Stamp { agent: Some(self.pack.stamp()), model: None };
-            match self.guard.perform_by(&call, me, &self.user, rx, origin, &stamp).await {
+            match self.guard.perform_by(&call, me, &self.user, rx, origin, &stamp, &Default::default()).await {
                 Performed::Done { result, effect: crate::capability::Effect::None, .. } => {
                     let text: String = result.to_string().chars().take(600).collect();
                     out.push_str(&format!("{}（{name}）：{}\n", spec.description, data(app_of(name), &text)));

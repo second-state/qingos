@@ -1,5 +1,5 @@
 //! 会话读过网页以后（ADR 0092 第 4、5 条），从大脑到守门人走一遍：这一笔和见过的网址都从全文记录来，
-//! 重启以后、压缩以后还在。`qing.fetch` 还没做，这里用假的。
+//! 重启以后、压缩以后还在。一个回合最多取几个网页也在这里验。`qing.fetch` 用假的，不上网。
 
 use async_trait::async_trait;
 use qcore::model::{Message, Model, ModelReply, Usage};
@@ -36,7 +36,7 @@ impl Capability for Send {
     }
 }
 
-/// 人说「做 <能力> <参数>」就调那个能力，有了结果就收尾。提示总是说自己很长，回合一多就压缩。
+/// 人说「做 <能力> <参数>」就调那个能力，说「取 <网址> <网址>…」就一次取这几个，有了结果就收尾。提示总是说自己很长，回合一多就压缩。
 struct Script;
 
 #[async_trait]
@@ -46,6 +46,12 @@ impl Model for Script {
     }
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> anyhow::Result<ModelReply> {
         let usage = Usage { input: 40_000, output: 5, cached: 0 };
+        if let Some(Message::User(t)) = messages.last() {
+            if let Some(urls) = t.strip_prefix("取 ").filter(|_| !tools.is_empty()) {
+                let call = |(i, u): (usize, &str)| ToolCall { id: format!("c{i}"), name: "qing.fetch".into(), args: json!({ "url": u }) };
+                return Ok(ModelReply { tool_calls: urls.split(' ').enumerate().map(call).collect(), usage, ..Default::default() });
+            }
+        }
         let words = match messages.last() {
             Some(Message::User(t)) if !tools.is_empty() => t.strip_prefix("做 ").and_then(|t| t.split_once(' ')),
             _ => None,
@@ -67,6 +73,7 @@ impl Device {
     async fn boot(db: &str) -> Device {
         let mut cfg = Config::default();
         cfg.storage.path = db.into();
+        cfg.web = Some(qcore::config::WebCfg { pages_per_turn: 2, ..Default::default() });
         let reg = Registry::new();
         reg.add(Fetch);
         reg.add(Send);
@@ -131,5 +138,23 @@ async fn reading_a_page_marks_the_session_over_restarts_and_compaction() {
     let log = std::fs::read_dir(dir.join("transcripts")).unwrap().flatten().filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect::<String>();
     assert!(log.contains(r#""type":"summary""#), "这个会话压缩过");
     d.bus.emit(Event::Quit);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 一个回合最多取几个网页：接着读同一个不另算，下个回合重新数。
+#[tokio::test]
+async fn a_turn_reads_a_limited_number_of_pages() {
+    let dir = std::env::temp_dir().join(format!("qing-web-pages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = Device::boot(&dir.join("q.db").to_string_lossy()).await;
+    d.turn("取 https://a.com/1 https://a.com/2 https://a.com/1 https://a.com/3", qcore::Button::B).await;
+    d.turn("取 https://a.com/3", qcore::Button::A).await;
+    d.bus.emit(Event::Quit);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let log = std::fs::read_dir(dir.join("transcripts")).unwrap().flatten().filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect::<String>();
+    let results: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|l: &Value| l["type"] == "result").collect();
+    let refused: Vec<bool> = results.iter().map(|r| r["content"]["error"].as_str().is_some_and(|e| e.contains("已经取了 2 个网页"))).collect();
+    assert_eq!(refused, [false, false, false, true, false], "{log}");
     std::fs::remove_dir_all(&dir).ok();
 }

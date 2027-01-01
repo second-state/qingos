@@ -27,7 +27,7 @@ jobs:
       - name: 升级包的清单（控制台「升级」要它）
         run: cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb qrb2210-arduino-imola-host.dtb qrb2210-arduino-imola-screen.dtb > SHA256SUMS
       - name: 同一个内核和 initramfs 先在 QEMU virt 里开机
-        run: ARCH=arm64 KEEP=1 BOOT_WAIT=60 TIMEOUT=420 image/smoke.sh 2>&1 | tee image/out/unoq/smoke.log
+        run: set -o pipefail; ARCH=arm64 KEEP=1 BOOT_WAIT=60 TIMEOUT=420 image/smoke.sh 2>&1 | tee image/out/unoq/smoke.log
       - name: 板子镜像的音频进程（声卡和断句；全模拟很慢，先不算失败）
         continue-on-error: true
         run: ARCH=arm64 MEM=3G TIMEOUT=4800 image/voice-test.sh 2>&1 | tee image/out/unoq/voice-run.log | tail -40

@@ -11,5 +11,6 @@ name = "qsense"
 path = "src/main.rs"
 
 [dependencies]
+qlog = { path = "../qlog" }
 serde_json.workspace = true
 libc = "0.2"

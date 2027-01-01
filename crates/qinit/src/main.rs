@@ -14,6 +14,9 @@
 //! 没有 shell，没有服务列表，没有运行级别。整台机器上就是它和运行时。
 //! 开发者模式下多挂一个开发盘（静态编的命令行程序），串口上 `/sh` 用它（docs/adr/0010）。
 
+#[macro_use]
+extern crate qlog;
+
 mod daylog;
 mod sleeplog;
 
@@ -1251,26 +1254,49 @@ fn console_writer() -> Option<File> {
 fn tee(mut from: Box<dyn std::io::Read + Send>, mut console: Option<File>) {
     use std::io::Read;
     let mut buf = [0u8; 4096];
+    // 上一次剩下的半行有多长，放在 buf 开头。
+    let mut kept = 0;
     // 上次等了也写不进去：没人读。之后写不进去就直接丢，不再等，直到又写进去一次。
     let mut stuck = false;
     let mut plain = daylog::Plain::default();
     loop {
-        let n = match from.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
+        let (have, end) = match from.read(&mut buf[kept..]) {
+            // 那头关了：剩下的半行也写出去。
+            Ok(0) | Err(_) if kept == 0 => break,
+            Ok(0) | Err(_) => (kept, true),
+            Ok(n) => (kept + n, false),
         };
+        let n = if end { have } else { whole_lines(&buf[..have], buf.len()) };
         append_log(&plain.strip(&buf[..n]));
         if let Some(c) = console.as_mut() {
             write_console(c, &buf[..n], &mut stuck);
         }
+        if end {
+            break;
+        }
+        buf.copy_within(n..have, 0);
+        kept = have - n;
     }
+}
+
+/// 读到的这些现在写多少。读满了一块，末尾多半是半行，后半行还在管子里：留到下一次和后半行一起写，
+/// 不然另一条管子的日志会插到中间。没读满就全写：不带换行的提示不能压着。
+fn whole_lines(read: &[u8], cap: usize) -> usize {
+    if read.len() < cap {
+        return read.len();
+    }
+    read.iter().rposition(|b| *b == b'\n').map_or(read.len(), |i| i + 1)
 }
 
 /// 往不阻塞的控制台写一段。满了（WouldBlock）先等串口最多 200 毫秒：读得慢的（QEMU 里 arm64 的串口，
 /// 开机一下子说很多）照样写出去。等不到这一段就不往控制台写了，日志文件里有；`stuck` 记下来，下次不再等。
+///
+/// 几个线程都往控制台写。一段没写完以前，别的线程等着，不然会插到一行的中间。
 fn write_console(c: &mut File, bytes: &[u8], stuck: &mut bool) {
     use std::io::Write;
     use std::os::fd::AsRawFd;
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut rest = bytes;
     while !rest.is_empty() {
         match c.write(rest) {
@@ -1483,6 +1509,13 @@ fn say(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_read_keeps_the_half_line_for_later() {
+        assert_eq!(whole_lines(b"one\ntw", 6), 4, "读满了：半行留着");
+        assert_eq!(whole_lines(b"one\ntw", 8), 6, "没读满：全写");
+        assert_eq!(whole_lines(b"onetwo", 6), 6, "一行比一块还长：不留，不然读不动了");
+    }
 
     /// 真机（RG34XXSP，VibePlay 1.0.31）上读到的头几行和 0x20 那一行，12-21。
     fn registers(r00: &str, r01: &str, r20: &str) -> String {

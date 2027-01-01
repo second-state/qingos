@@ -7,6 +7,7 @@ license.workspace = true
 description = "擎 · 局域网控制台：设备自己起的一个小网页。联网、填 key、选模型、看日志、管权限"
 
 [dependencies]
+qlog = { path = "../qlog" }
 qcore = { path = "../qcore" }
 qmcp = { path = "../qmcp", features = ["device-compile"] }
 qnet = { path = "../qnet" }

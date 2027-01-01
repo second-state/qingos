@@ -7,6 +7,9 @@
 //! 在 MCP 标准之上多了三样我们自己的东西，都在 `_meta.qing` 和 `qing/*` 方法里，
 //! 别人的 MCP 服务没有也能接，只是守门人会按最保守的档对待。
 
+#[macro_use]
+extern crate qlog;
+
 pub mod apps;
 pub mod body;
 pub mod browser;

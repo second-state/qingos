@@ -5,6 +5,9 @@
 //! 触摸直接读 evdev；点问话卡的键算"人在场"。画用 qui：纯 Rust，没有窗口系统。
 //! 字体从数据盘来（思源黑体、Inter，主题要的别的几款，image/pick-fonts.py 挑）；没有字体就用系统的；都没有就只画框。
 
+#[macro_use]
+extern crate qlog;
+
 mod backlight;
 mod canvas;
 pub mod drm;

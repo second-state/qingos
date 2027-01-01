@@ -7,6 +7,7 @@ license.workspace = true
 description = "qing · 核心和能力进程之间的线：MCP 协议，stdio 传输，独立用户，cgroup"
 
 [dependencies]
+qlog = { path = "../qlog" }
 qcore = { path = "../qcore" }
 qnet = { path = "../qnet" }
 qfull.workspace = true

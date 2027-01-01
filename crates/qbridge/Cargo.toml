@@ -11,6 +11,7 @@ name = "qmcu-sim"
 path = "src/bin/qmcu-sim.rs"
 
 [dependencies]
+qlog = { path = "../qlog" }
 qbody = { path = "../qbody" }
 qcore = { path = "../qcore" }
 tokio = { workspace = true, features = ["io-util", "net", "time", "macros", "rt"] }

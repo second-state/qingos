@@ -11,6 +11,9 @@
 //!
 //! 两条线程之间只有两个小箱子。控制线程用 `try_lock`，拿不到就下一拍再拿。
 
+#[macro_use]
+extern crate qlog;
+
 mod control;
 mod motors;
 mod policy;

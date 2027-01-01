@@ -26,7 +26,7 @@ case "$ARCH" in
   *) echo "不认识的 ARCH=$ARCH" >&2; exit 1 ;;
 esac
 
-if [ -e /dev/kvm ] && [ "$ARCH" = "$(uname -m)" ]; then
+if [ -w /dev/kvm ] && [ "$ARCH" = "$(uname -m)" ]; then
   MACHINE="$MACHINE -enable-kvm -cpu host"
 elif [ "$(uname -s)" = Darwin ] && [ "$ARCH" = aarch64 ] && [ "$(uname -m)" = arm64 ]; then
   # Apple 芯片的 Mac 跑板子的 arm64 镜像：HVF 加速，比 x86 的纯模拟快几十倍。
@@ -116,7 +116,8 @@ for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 # 手机要进来：QING_CONSOLE_BIND=0.0.0.0，手机开 http://<Mac 的局域网地址>:8080/。
 # 开窗口：QING_DISPLAY=cocoa（Mac）或 gtk（Linux）。屏显示在窗口里，鼠标点就是触摸；串口还在这个终端。
 # 再转几个端口：QING_FWD="tcp:127.0.0.1:7342-:7342 tcp:127.0.0.1:9000-:9000"，空格隔开（image/listen-test.sh 验 app 等连）。
-NET="user,id=net0,hostfwd=tcp:${QING_CONSOLE_BIND:-127.0.0.1}:${QING_CONSOLE_PORT:-8080}-:80"
+# QING_NET="net=198.18.0.0/24,guestfwd=..."：换一段地址、在里面放假网站（image/fetch-test.sh：只连公网的取法不取 10.0.2.2）。
+NET="user,id=net0${QING_NET:+,$QING_NET},hostfwd=tcp:${QING_CONSOLE_BIND:-127.0.0.1}:${QING_CONSOLE_PORT:-8080}-:80"
 for f in ${QING_FWD:-}; do NET="$NET,hostfwd=$f"; done
 if [ -n "${QING_DISPLAY:-}" ]; then
   GFX=(-display "$QING_DISPLAY")

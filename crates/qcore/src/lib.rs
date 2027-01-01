@@ -50,6 +50,7 @@ pub mod store;
 pub mod tidy;
 pub mod transcript;
 pub mod voice;
+pub mod web;
 /// 纯数据类型：定义在 qtypes 里，这里原样导出。
 pub mod types {
     pub use qtypes::types::*;

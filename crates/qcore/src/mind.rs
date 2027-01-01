@@ -427,7 +427,7 @@ impl Mind {
         rec.line(json!({ "type": "word", "text": w }));
         rec.line(json!({ "type": "call", "by": "word", "tool": call.name, "args": call.args }));
         let stamp = crate::guard::Stamp { agent: Some(self.pack.stamp()), model: None };
-        match self.guard.perform_by(&call, &self.me, &self.user, rx, crate::guard::Origin::Person, &stamp).await {
+        match self.guard.perform_by(&call, &self.me, &self.user, rx, crate::guard::Origin::Person, &stamp, &Default::default()).await {
             crate::guard::Performed::Done { summary, card, silent, .. } => {
                 rec.line(json!({ "type": "result", "tool": call.name, "args": call.args, "summary": summary }));
                 match card {
@@ -590,7 +590,7 @@ impl Mind {
             None => all,
             Some(a) => all
                 .into_iter()
-                .filter(|s| a.allows(&s.name) || s.name.starts_with("qing."))
+                .filter(|s| a.allows(&s.name) || (s.name.starts_with("qing.") && !crate::web::is_web(&s.name)))
                 .collect(),
         }
     }

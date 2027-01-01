@@ -125,7 +125,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 `qmcp::fetch` 直接取，`qmcp::reader` 抽正文，跑在隔离的进程里（`qing read-page`）。取网页用 `qnet::web::Web::public()`，只连公网，登录页还用 `Web::new`。
 守门人从全文记录算出会话读过网页没有、见过哪些网址（`qcore::web`）。`image/fetch-test.sh` 在 QEMU 里验过（x86_64），没上板，没用真模型。
 内核要有 Landlock 和 seccomp。板子里只有 `kindlepw1` 没开。
-搜索（`qcore::search`）问 `search` 角色的后端，没绑就没有。只有百炼的后端（`dashscope`），真后端没试过：
+搜索（`qcore::search`）问 `search` 角色的后端，没绑就没有。只有百炼的后端（`dashscope`），真后端试过一次，通了。再试：
 `QING_DASHSCOPE_KEY=… cargo test -p qcore --test search_real -- --ignored --nocapture`。
 下一步是第 5 步：要跑脚本的网页（`render`），Gloria 先加一个出文字的接口。评测（`eval/`）的上网用例也没加。
 

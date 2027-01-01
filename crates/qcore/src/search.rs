@@ -31,7 +31,7 @@ fn result(f: &Found) -> Value {
         .filter(|(_, u)| (u.starts_with("http://") || u.starts_with("https://")) && u.len() <= MAX_URL)
         .take(PAGES)
         .enumerate()
-        .map(|(i, (t, u))| json!({ "n": i + 1, "title": unmark(&t.chars().take(TITLE).collect::<String>()), "url": u }))
+        .map(|(i, (t, u))| json!({ "n": i + 1, "title": unmark(t.chars().take(TITLE).collect::<String>().trim()), "url": u }))
         .collect();
     let answer: String = f.answer.trim().chars().take(ANSWER).collect();
     json!({

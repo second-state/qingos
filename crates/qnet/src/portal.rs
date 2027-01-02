@@ -52,6 +52,21 @@ pub async fn check_at(urls: &[&str]) -> Check {
     merge(got.into_iter().map(|g| g.1).collect())
 }
 
+/// 这个网里 HTTPS 能不能用：名字、时间、证书、请求都对才算。取的还是 [`URLS`] 那两家，有一个通就行。
+/// 新装的系统在连不上更新服务器的网里，靠它证明自己能上网（ADR 0093）。网关换掉的页证书不对，不会算通。
+pub async fn https_works() -> bool {
+    let mut tasks = tokio::task::JoinSet::new();
+    for url in URLS {
+        tasks.spawn(async move {
+            let r = crate::http_client().ok()?.get(url.replacen("http://", "https://", 1)).send().await.ok()?;
+            let status = r.status().as_u16();
+            let body = r.bytes().await.ok()?;
+            Some(judge(url.to_string(), status, None, &body) == Check::Open)
+        });
+    }
+    tasks.join_all().await.contains(&Some(true))
+}
+
 /// 取一个地址。
 async fn ask(client: &reqwest::Client, url: String) -> Check {
     match client.get(&url).send().await {

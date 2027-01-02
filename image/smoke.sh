@@ -185,7 +185,7 @@ feed2() {
   local code
   code=$(grep -ao 'password [0-9]\{6\}' "$LOG2" | head -1 | cut -d' ' -f2)
   { curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?days=1"; echo
-    curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?day=$(date -u +%F)" | head -c 200000; } > "$DAY_LOG" 2>&1
+    curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?day=$(date -u +%F)&n=0" | head -c 200000; } > "$DAY_LOG" 2>&1
   printf '/sh\n';      sleep 1
   printf '/reset yes\n'; sleep 6   # 恢复出厂：写标记、重启（QEMU 退出），第三次开机时清
 }

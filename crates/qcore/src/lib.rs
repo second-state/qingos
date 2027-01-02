@@ -45,6 +45,7 @@ pub mod runtime;
 pub mod said;
 pub mod seal;
 pub mod skill;
+pub mod power_off_sleep;
 pub mod store;
 pub mod tidy;
 pub mod transcript;

@@ -1,0 +1,246 @@
+QingOS：断电睡，SRAM 里的那一段。
+
+BL31 在 flags 里要求时：内存进自刷新以前，存好醒来时训练会写坏的两页和 BL31 的校验和；
+进了自刷新，写标记，叫 AXP717 断电。3 秒还有电，就清标记，照旧带电睡。
+要 tfa-patches/0001 的头文件和 uboot-patches/0003。
+
+SPDX-License-Identifier: GPL-2.0-or-later
+
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -28,7 +28,7 @@
+   $(error suspend-stub: no known DRAM type in $(DEFCONFIG))
+ endif
+ 
+-OBJS := src/start.o src/main.o src/lib.o src/clock.o src/dram_sr.o \
++OBJS := src/start.o src/main.o src/lib.o src/clock.o src/dram_sr.o src/power_off.o \
+ 	src/dram/dram_sun50i_h616.o src/dram/dram_dw_helpers.o src/dram/dram_timing.o
+ 
+ $(SRC_DIR)/$(OUT): stub.elf
+diff --git a/dram-resume.patch b/dram-resume.patch
+--- a/dram-resume.patch
++++ b/dram-resume.patch
+@@ -32,9 +32,9 @@
+  				result = false;
+  				break;
+ @@ -1039,10 +1039,15 @@
+- 	writel(0, &mctl_ctl->swctl);
+- 	clrbits_le32(&mctl_ctl->dfimisc, 0x20);
+- 
++ 	if (qing_resuming)
++ 		setbits_le32((u32 *)0x070001f4, BIT(0));
++ #endif
+ +	/* Resume: release DRAM pad retention before leaving self-refresh */
+ +	if (sunxi_dram_resume)
+ +		setbits_le32(SUNXI_RTC_BASE + 0x1f4, BIT(0));
+@@ -80,9 +80,9 @@
+  
+  	clrbits_le32(SUNXI_DRAM_PHY0_BASE + 0x60, 4);
+ @@ -1270,6 +1279,10 @@
+- 
+- 	mctl_set_timing_params(para);
+- 
++ 	if (qing_resuming)
++ 		clrsetbits_le32(&mctl_ctl->init[0], BIT(31) | BIT(30), BIT(30));
++ #endif
+ +	/* Resume: SDRAM is in self-refresh, skip its initialisation */
+ +	if (sunxi_dram_resume)
+ +		clrsetbits_le32(&mctl_ctl->init[0], BIT(31) | BIT(30), BIT(30));
+diff --git a/src/main.c b/src/main.c
+--- a/src/main.c
++++ b/src/main.c
+@@ -115,6 +115,7 @@
+ {
+ 	struct dram_config config;
+ 	unsigned long size;
++	u32 poweroff;
+ 
+ 	stub_params.status = SUNXI_SUSPEND_STATUS_NONE;
+ 	debug_regs_clear();
+@@ -129,6 +130,8 @@
+ 		return;
+ 	}
+ 
++	poweroff = stub_params.flags & (SUNXI_SUSPEND_FLAG_POWER_OFF |
++					SUNXI_SUSPEND_FLAG_POWER_OFF_TEST);
+ 	size = mctl_calc_size(&config);
+ 	stub_params.dram_size = size;
+ 	stub_params.dram_cfg = dram_config_word(&config);
+@@ -137,6 +140,9 @@
+ 
+ 	wdog_save_disable();
+ 
++	if (poweroff)
++		power_off_prepare(&config, stub_params.cold_entry);
++
+ 	stage(STAGE_SR_ENTER);
+ 	if (!dram_suspend(&config)) {
+ 		wdog_restore();
+@@ -148,6 +154,9 @@
+ 	}
+ 
+ 	dbg_puts("stub: DRAM in self-refresh\n");
++	if (poweroff)
++		power_off(poweroff & SUNXI_SUSPEND_FLAG_POWER_OFF_TEST);
++
+ 	stage(STAGE_CLOCKS_DOWN);
+ 	clocks_down();
+ 
+@@ -171,7 +180,8 @@
+ 
+ 	cpu_clock_restore();
+ 
+-	stub_params.status = SUNXI_SUSPEND_STATUS_OK;
++	stub_params.status = poweroff ? SUNXI_SUSPEND_STATUS_STAYED_ON :
++					SUNXI_SUSPEND_STATUS_OK;
+ 	stage(STAGE_RESUME);
+ 	writel(STAGE_RESUME, STUB_RTC_RESULT_REG);
+ 	dbg_puts("stub: DRAM back, returning to BL31\n");
+diff --git a/src/power_off.c b/src/power_off.c
+--- a/src/power_off.c
++++ b/src/power_off.c
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * QingOS: the power-off sleep of the RG34XXSP.
++ *
++ * The memory stays in self-refresh with its pads held. The AXP717 cuts the
++ * power of the CPU, of the rest of the chip and of the pins. The power key
++ * brings the power back and the chip starts from the boot ROM. The SPL
++ * (uboot-patches/, "power-off sleep") finds the mark, takes the memory over
++ * and jumps to the entry in BL31. Keep the block and the registers in step
++ * with it.
++ */
++
++#include <asm/io.h>
++#include "stub.h"
++
++#define PS_MARK_REG		(SUNXI_RTC_BASE + 0x100)
++#define PS_MARK_ASLEEP		0x51505331	/* "QPS1" */
++
++#define PS_BL31			0x40000000UL
++#define PS_BLOCK		0x4003c000UL
++#define PS_BLOCK_MAGIC		0x5150424c
++#define PS_SAVE			0x1000
++
++struct ps_block {
++	u32 magic;
++	u32 entry;
++	u32 half;
++	u32 sum;
++};
++
++/* R_I2C, as BL31 left it: clocked, pins set, idle */
++#define TWI_BASE		0x07081400
++#define TWI_DATA		(TWI_BASE + 0x08)
++#define TWI_CNTR		(TWI_BASE + 0x0c)
++#define TWI_STAT		(TWI_BASE + 0x10)
++#define TWI_CNTR_IFLG		BIT(3)		/* write 1 to clear */
++#define TWI_CNTR_STOP		BIT(4)
++#define TWI_CNTR_START		BIT(5)
++
++#define AXP717_ADDR_W		(0x34 << 1)
++#define AXP717_SLEEP_CFG	0x25
++#define AXP717_SLEEP_NOW	0x6d
++
++#define FAIL_PMIC_WRITE		8
++#define FAIL_STILL_ON		9
++
++static u32 sum(u32 s, unsigned long from, unsigned long to)
++{
++	for (; from < to; from += 4)
++		s = (s << 1 | s >> 31) + readl(from);
++	return s;
++}
++
++/* BL31 has written everything and does not run any more: copy and sum. */
++void power_off_prepare(const struct dram_config *config, u32 entry)
++{
++	struct ps_block *blk = (void *)PS_BLOCK;
++	unsigned long half = CFG_SYS_SDRAM_BASE + mctl_calc_size(config) / 2;
++	unsigned long i;
++	u32 s;
++
++	for (i = 0; i < PS_SAVE; i += 4) {
++		writel(readl(PS_BL31 + i), PS_BLOCK + PS_SAVE + i);
++		writel(readl(half + i), PS_BLOCK + 2 * PS_SAVE + i);
++	}
++	s = sum(entry ^ (u32)half, PS_BL31, PS_BLOCK);
++	s = sum(s, PS_BLOCK + PS_SAVE, PS_BLOCK + 3 * PS_SAVE);
++	writel(PS_BLOCK_MAGIC, &blk->magic);
++	writel(entry, &blk->entry);
++	writel((u32)half, &blk->half);
++	writel(s, &blk->sum);
++}
++
++static bool twi_wait(u32 status)
++{
++	return wait_reg(TWI_CNTR, TWI_CNTR_IFLG, TWI_CNTR_IFLG, 5000) &&
++	       readl(TWI_STAT) == status;
++}
++
++static bool twi_send(u32 byte, u32 status)
++{
++	writel(byte, TWI_DATA);
++	setbits_le32(TWI_CNTR, TWI_CNTR_IFLG);
++	return twi_wait(status);
++}
++
++static bool pmic_sleep(void)
++{
++	bool ok;
++
++	setbits_le32(TWI_CNTR, TWI_CNTR_START);
++	ok = twi_wait(0x08) &&
++	     twi_send(AXP717_ADDR_W, 0x18) &&
++	     twi_send(AXP717_SLEEP_CFG, 0x28) &&
++	     twi_send(AXP717_SLEEP_NOW, 0x28);
++	setbits_le32(TWI_CNTR, TWI_CNTR_STOP | TWI_CNTR_IFLG);
++	return ok;
++}
++
++/*
++ * Does not return when the power goes. Else the caller goes on with the
++ * sleep that keeps the power on. With test: reset the chip instead, so the
++ * way back runs without the PMIC and without the power key.
++ */
++void power_off(bool test)
++{
++	writel(PS_MARK_ASLEEP, PS_MARK_REG);
++	stage(STAGE_POWER_OFF);
++
++	if (test)
++		stub_panic();
++
++	if (!pmic_sleep())
++		stub_fail_record(TWI_STAT, FAIL_PMIC_WRITE);
++	udelay(3000000);
++	stub_fail_record(PS_MARK_REG, FAIL_STILL_ON);
++
++	writel(0, PS_MARK_REG);
++	stage(STAGE_STILL_ON);
++}
+diff --git a/src/stub.h b/src/stub.h
+--- a/src/stub.h
++++ b/src/stub.h
+@@ -12,6 +12,8 @@
+ #define STAGE_SR_ENTER		0x20
+ #define STAGE_SR_FAILED		0x2e
+ #define STAGE_CLOCKS_DOWN	0x30
++#define STAGE_POWER_OFF		0x34	/* QingOS: asked the PMIC to cut the power */
++#define STAGE_STILL_ON		0x3e	/* QingOS: it did not; sleeps with the power on */
+ #define STAGE_WFI		0x40
+ #define STAGE_CLOCKS_UP		0x50
+ #define STAGE_DRAM_INIT		0x60
+@@ -72,6 +74,10 @@
+ void clocks_up(void);
+ void cpu_clock_restore(void);
+ 
++/* power_off.c (QingOS) */
++void power_off_prepare(const struct dram_config *config, u32 entry);
++void power_off(bool test);
++
+ /* dram_sr.c */
+ bool dram_read_config(struct dram_config *config);
+ u32 dram_config_word(const struct dram_config *config);

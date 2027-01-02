@@ -126,9 +126,10 @@ else
 fi
 
 # ---- BL31（TF-A）和 U-Boot ----
-# 固件照这个脚本和 uboot-patches/ 编：哪个变了就重编。只看「文件在不在」会用上旧的
+# 固件照这个脚本和 uboot-patches/、tfa-patches/、stub-patches/ 编：哪个变了就重编。只看「文件在不在」会用上旧的
 #（12-16 出 1.0.27 时差一点把会卡死的那版 SPL 发出去）。
-if ! kernel_fresh "$OUT/firmware.bin" "$HERE/build.sh" "$HERE/uboot-patches"; then
+FW_INPUTS=("$HERE/build.sh" "$HERE/uboot-patches" "$HERE/tfa-patches" "$HERE/stub-patches")
+if ! kernel_fresh "$OUT/firmware.bin" "${FW_INPUTS[@]}"; then
   U=$SRC/u-boot-$UBOOT_VERSION
   if [ ! -f "$U/.qing-patched" ]; then
     echo "   U-Boot $UBOOT_VERSION"
@@ -165,7 +166,13 @@ if ! kernel_fresh "$OUT/firmware.bin" "$HERE/build.sh" "$HERE/uboot-patches"; th
   fi
   # BL31 带休眠（PSCI SYSTEM_SUSPEND）。休眠那段代码用 U-Boot 的内存驱动和配置编，所以 U-Boot 的源码要先在。
   # 源码树另起一个名字：原版那份（没打补丁）可能还在缓存里。
+  # tfa-patches/ 和 stub-patches/（断电睡）和 uboot-patches/ 一样：树上记着打的是哪一版，改了就删掉树重来。
   T=$SRC/tf-a-$TFA_VERSION-suspend
+  STUB=$SRC/h700-suspend-stub
+  OWN=$(cat "$HERE"/uboot-patches/*.patch "$HERE"/tfa-patches/*.patch "$HERE"/stub-patches/*.patch | sha256sum | cut -c1-16)
+  for d in "$T" "$STUB"; do
+    [ ! -d "$d" ] || [ "$(cat "$d/.qing-own" 2>/dev/null)" = "$OWN" ] || { echo "   tfa-patches/ 或 stub-patches/ 改过了，$d 还是旧的：删掉这个目录再来" >&2; exit 1; }
+  done
   if [ ! -f "$T/.qing-patched" ]; then
     rm -rf "$T"
     git clone -q --depth 1 --branch "$TFA_VERSION" "$TFA_GIT" "$T"
@@ -174,12 +181,19 @@ if ! kernel_fresh "$OUT/firmware.bin" "$HERE/build.sh" "$HERE/uboot-patches"; th
       fetch "$ROCKNIX_RAW/packages/tools/atf/patches/H700/$p" "$SRC/dl/tfa-$p"
       patch -d "$T" -p1 --batch --forward --quiet < "$SRC/dl/tfa-$p" || { echo "   TF-A 的补丁打不上：$p" >&2; exit 1; }
     done
+    for p in "$HERE"/tfa-patches/*.patch; do
+      patch -d "$T" -p1 --batch --forward --quiet < "$p" || { echo "   TF-A 的补丁打不上：$p" >&2; exit 1; }
+    done
+    echo "$OWN" > "$T/.qing-own"
     touch "$T/.qing-patched"
   fi
-  STUB=$SRC/h700-suspend-stub
   if [ ! -f "$STUB/suspend_stub_lpddr4.bin" ] || [ ! -f "$STUB/suspend_stub_lpddr3.bin" ]; then
     fetch "$SUSPEND_STUB_URL" "$SRC/dl/h700-suspend-stub.tar.gz" "$SUSPEND_STUB_SHA256"
     untar "$SRC/dl/h700-suspend-stub.tar.gz" "$STUB"
+    for p in "$HERE"/stub-patches/*.patch; do
+      patch -d "$STUB" -p1 --batch --forward --quiet < "$p" || { echo "   休眠那段代码的补丁打不上：$p" >&2; exit 1; }
+    done
+    echo "$OWN" > "$STUB/.qing-own"
     for ddr in lpddr4 lpddr3; do
       cfg=anbernic_rg35xx_h700_lpddr4_defconfig
       [ "$ddr" = lpddr3 ] && cfg=anbernic_rg35xx_h700_lpddr3_defconfig
@@ -206,7 +220,7 @@ if ! kernel_fresh "$OUT/firmware.bin" "$HERE/build.sh" "$HERE/uboot-patches"; th
   make -s -C "$U" O="$UB" -j"$JOBS" BL31="$BL31" SCP=/dev/null >/dev/null
   grep -q "qing-split" "$UB/spl/sunxi-spl.bin" || { echo "   SPL 里没有 qing-split：设备不会认这份固件" >&2; exit 1; }
   cp "$UB/u-boot-sunxi-with-spl.bin" "$OUT/firmware.bin"
-  kernel_stamp "$OUT/firmware.bin" "$HERE/build.sh" "$HERE/uboot-patches"
+  kernel_stamp "$OUT/firmware.bin" "${FW_INPUTS[@]}"
   rm -f "$OUT"/u-boot-lpddr*.bin "$OUT"/firmware-lpddr*.bin   # 以前分两种内存各一份，别再写到卡上
   echo "   开机固件 $(du -h "$OUT/firmware.bin" | cut -f1)"
 else

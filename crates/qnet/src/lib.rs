@@ -37,6 +37,8 @@ pub mod usbline;
 pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod wifi;
+#[cfg(target_os = "linux")]
+pub mod radio;
 #[cfg(not(target_os = "linux"))]
 pub mod mdns {
     pub fn start(_name: &str, _ip: std::net::Ipv4Addr) -> anyhow::Result<()> {
@@ -488,6 +490,12 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
         if BUSY.try_lock().is_err() {
             continue;
         }
+        // 休眠醒来，网卡刚接上（radio）：马上重连。
+        let back = radio::BACK.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if back {
+            wait = TICK;
+            next_try = std::time::Instant::now();
+        }
         // 链路本地地址（lease_secs 是 0）不算联上：DHCP 没拿到，接着试。
         let now_up = current().filter(|i| i.lease_secs > 0 && carrier(&i.ifname));
         if let Some(info) = now_up {
@@ -532,7 +540,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
             let name = current().map(|i| i.ifname).unwrap_or_default();
             eprintln!("[net] offline ({name}), connecting again in {} s", wait.as_secs());
             on(Change::Lost(name));
-            next_try = std::time::Instant::now() + if resting { Duration::ZERO } else { wait };
+            next_try = std::time::Instant::now() + if resting || back { Duration::ZERO } else { wait };
         }
         if resting {
             continue;
@@ -742,6 +750,12 @@ pub fn http_client() -> Result<reqwest::Client> {
 /// 同上，一个请求最多等 `total`。
 pub fn http_client_waiting(total: Duration) -> Result<reqwest::Client> {
     Ok(builder().timeout(total).build()?)
+}
+
+/// 一个请求没成，是不是连服务器的回答都没拿到。服务器答了（404、签名不对）不算；证书不对也不算：那可能是这个版本的毛病。
+pub fn no_answer(e: &anyhow::Error) -> bool {
+    let sent = e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>());
+    sent.is_some_and(|r| r.status().is_none() && !r.is_builder()) && !e.chain().any(|c| c.to_string().contains("certificate"))
 }
 
 /// 下大文件（升级包）用：不限总时长，30 秒一个字节都没收到才算断。

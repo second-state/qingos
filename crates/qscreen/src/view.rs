@@ -1177,6 +1177,20 @@ fn nap(slept: f64, after: Option<u64>, charge: Option<crate::Charge>) -> Nap {
     }
 }
 
+/// 电源芯片的哪几路还开着：查睡着时谁在用电只能靠它（01-02 真机，断电睡每小时还掉约 1%）。
+fn supplies_on(dir: &std::path::Path) -> String {
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
+    let mut on: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| read(e.path().join("state")) == "enabled")
+        .map(|e| read(e.path().join("name")))
+        .collect();
+    on.sort();
+    if on.is_empty() { "unknown".into() } else { on.join(", ") }
+}
+
 /// RTC 闹钟：过这么多秒叫醒，None 是清掉。先清再定：还有没到点的闹钟时直接写会报忙。
 fn wake_alarm(secs: Option<u64>) {
     const ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
@@ -1246,6 +1260,7 @@ fn lid_sleep_with(v: &mut View, bus: &Bus, before: Option<crate::Charge>) {
         eprintln!("[screen] lid opened before the suspend, staying awake");
         return;
     }
+    eprintln!("[power] supplies on before the sleep: {}", supplies_on(std::path::Path::new("/sys/class/regulator")));
     let t = std::time::SystemTime::now();
     match std::fs::write("/sys/power/state", "mem") {
         Ok(()) => {
@@ -10452,6 +10467,19 @@ col = [
     }
 
     /// 盖子合着、电量低：不睡，关机。在充电就照睡。隔多久看一次照电量定。
+    #[test]
+    fn the_log_names_only_the_supplies_that_are_on() {
+        let dir = std::env::temp_dir().join(format!("qing-supplies-{}", std::process::id()));
+        for (d, name, state) in [("regulator.2", "vcc-pll", "enabled"), ("regulator.1", "avcc", "enabled"), ("regulator.3", "boost", "disabled")] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("name"), format!("{name}\n")).unwrap();
+            std::fs::write(dir.join(d).join("state"), format!("{state}\n")).unwrap();
+        }
+        assert_eq!(supplies_on(&dir), "avcc, vcc-pll");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(supplies_on(&dir), "unknown");
+    }
+
     #[test]
     fn a_low_battery_powers_off_instead_of_sleeping() {
         let charge = |percent, charging| Some(crate::Charge { power: crate::Power { percent, charging }, millivolts: None });

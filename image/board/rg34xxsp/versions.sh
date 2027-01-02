@@ -29,10 +29,12 @@ LINUX_PATCHES="
 "
 
 # 休眠要的（调研第 9 条）：唤醒那一下电源键不上报、休眠时关显示时钟、放开屏的脚、480 MHz 标成休眠用的频率。
+# 0160：USB PHY 退出时关对时钟（原来开的是 PHY2 的，关的是自己的）。
 # 0163（声卡休眠）在 7.3 上有一块打不上，改过的在 linux-patches/0163-…-for-7.3.patch。
 # 每个打一次，各记各的：已经解开的源码树也补得上。
 LINUX_PATCHES_SUSPEND="
 0157-input-axp20x-pek-do-not-report-the-key-press-that-woke-the-system.patch
+0160-phy-sun4i-usb-disable-the-clock-that-was-enabled.patch
 0161-drm-sun4i-gate-the-display-pipeline-across-system-suspend.patch
 0162-pinctrl-sunxi-release-the-lcd0-pads-while-the-panel-is-off.patch
 0210-h616-cpu-opp-mark-480MHz-as-suspend-opp.patch

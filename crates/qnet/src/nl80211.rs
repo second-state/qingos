@@ -26,6 +26,12 @@ const STA_INFO_SIGNAL: u16 = 7;
 const STA_INFO_TX_BITRATE: u16 = 8;
 const STA_INFO_RX_BITRATE: u16 = 14;
 const STA_INFO_CONNECTED_TIME: u16 = 16;
+const STA_INFO_RX_PACKETS: u16 = 9;
+const STA_INFO_TX_PACKETS: u16 = 10;
+const STA_INFO_TX_RETRIES: u16 = 11;
+const STA_INFO_TX_FAILED: u16 = 12;
+const STA_INFO_RX_DROP_MISC: u16 = 28;
+const STA_INFO_BEACON_RX: u16 = 29;
 // 速率里嵌着 enum nl80211_rate_info：单位都是 100 kbit/s。
 const RATE_INFO_BITRATE: u16 = 1;
 const RATE_INFO_BITRATE32: u16 = 5;
@@ -132,14 +138,21 @@ pub fn parse_bss(msg: &[u8]) -> Option<Bss> {
     Some(Bss { bssid, freq, signal_mbm, ssid, security, ies, seen_ms_ago: u32_of(&b, BSS_SEEN_MS_AGO), associated })
 }
 
+/// 一个一个拆信息元素：编号和内容。最后一个不全就停在那里。
+pub fn elements(mut ies: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
+        let (id, len) = (*ies.first()?, *ies.get(1)? as usize);
+        let body = ies.get(2..2 + len)?;
+        ies = &ies[2 + len..];
+        Some((id, body))
+    })
+}
+
 /// 信息元素：名字（id 0）和 RSN（id 48）。
 pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
     let mut ssid = String::new();
     let mut rsn = None;
-    let mut i = 0;
-    while i + 2 <= ies.len() {
-        let (id, len) = (ies[i], ies[i + 1] as usize);
-        let Some(body) = ies.get(i + 2..i + 2 + len) else { break };
+    for (id, body) in elements(ies) {
         match id {
             // 藏起来的热点，有的发空名字，有的发一串 0：都当没名字。
             0 if body.iter().all(|b| *b == 0) => ssid.clear(),
@@ -147,7 +160,6 @@ pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
             48 => rsn = Some(body),
             _ => {}
         }
-        i += 2 + len;
     }
     (ssid, rsn)
 }
@@ -245,6 +257,26 @@ pub fn parse_station(msg: &[u8]) -> Option<Station> {
         rx_mbps: rate(STA_INFO_RX_BITRATE),
         connected_secs: u32_of(&info, STA_INFO_CONNECTED_TIME),
     })
+}
+
+/// 和热点之间收发了多少，写日志用的一行（英文）。握手没成时看它：信标在涨、包不涨，是热点没发；都不涨，是我们没收到。
+/// 驱动没给的不写。
+pub fn station_counts(msg: &[u8]) -> Option<String> {
+    let a = attrs(msg);
+    let info = attrs(find(&a, ATTR_STA_INFO)?);
+    let mut out = Vec::new();
+    for (name, ty) in [("rx packets", STA_INFO_RX_PACKETS), ("tx packets", STA_INFO_TX_PACKETS), ("tx retries", STA_INFO_TX_RETRIES), ("tx failed", STA_INFO_TX_FAILED)] {
+        if let Some(v) = u32_of(&info, ty) {
+            out.push(format!("{name} {v}"));
+        }
+    }
+    for (name, ty) in [("rx dropped", STA_INFO_RX_DROP_MISC), ("beacons", STA_INFO_BEACON_RX)] {
+        if let Some(v) = u64_of(&info, ty) {
+            out.push(format!("{name} {v}"));
+        }
+    }
+    out.extend(dbm_of(&info, STA_INFO_SIGNAL).map(|v| format!("signal {v} dBm")));
+    (!out.is_empty()).then(|| out.join(", "))
 }
 
 /// 一个信道的忙闲：网卡在这个信道上待了多久，其中多久空口有信号。
@@ -387,6 +419,13 @@ mod tests {
         let bare = parse_station(&nla(ATTR_MAC, &BSSID)).unwrap();
         assert_eq!((bare.signal_dbm, bare.tx_mbps, bare.connected_secs), (None, None, None));
         assert!(parse_station(&nla(3, &7u32.to_ne_bytes())).is_none());
+    }
+
+    #[test]
+    fn station_counts_are_one_line_and_skip_what_is_missing() {
+        let info = nested(ATTR_STA_INFO, &[nla(STA_INFO_RX_PACKETS, &3u32.to_ne_bytes()), nla(STA_INFO_TX_FAILED, &1u32.to_ne_bytes()), nla(STA_INFO_BEACON_RX, &80u64.to_ne_bytes()), nla(STA_INFO_SIGNAL, &[(-30i8) as u8])]);
+        assert_eq!(station_counts(&info).unwrap(), "rx packets 3, tx failed 1, beacons 80, signal -30 dBm");
+        assert!(station_counts(&nla(ATTR_MAC, &BSSID)).is_none());
     }
 
     #[test]

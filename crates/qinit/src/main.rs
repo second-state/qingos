@@ -76,7 +76,11 @@ fn main() {
     rotate_boot_log();
     // 按天的日志：一分钟写一次盘，留三十天（daylog.rs）。
     std::thread::spawn(daylog::keep);
-    if let Some(l) = sleeplog::read().as_ref().and_then(sleeplog::line) {
+    let slept = sleeplog::read();
+    if let Some(l) = slept.as_ref().and_then(sleeplog::kernel_line) {
+        say(&l);
+    }
+    if let Some(l) = slept.as_ref().and_then(sleeplog::line) {
         say(&l);
     }
     std::thread::spawn(start_remoteprocs);
@@ -100,7 +104,7 @@ fn main() {
         uptime().unwrap_or_else(|| t0.elapsed().as_secs_f64())
     ));
 
-    // 这次启动算不算成功：运行时跑满 20 秒没退就算；新装的槽还要取到发布清单（ADR 0069）。systemd-boot 的试次数计数靠这个清零，
+    // 这次启动算不算成功：运行时跑满 20 秒没退就算；新装的槽还要证明收得到下一次升级（ADR 0069、0093）。systemd-boot 的试次数计数靠这个清零，
     // 升级坏了就会在三次之后退回上一个槽（见 image/board/unoq/README.md 的 OTA 一节）。
     // 看的是同一个运行时进程连着跑了 20 秒：起来就崩、两秒一重起的不算（2026-12-02 板子上没 key 时一直重起，却记了成功）。
     std::thread::spawn(|| {
@@ -121,11 +125,11 @@ fn main() {
         let slot = current_slot();
         match verdict(Path::new(FILE), &slot) {
             Verdict::Wait => {
-                say(&format!("new slot {slot}: the start counts as good after it gets the release manifest"));
+                say(&format!("new slot {slot}: the start counts as good after it shows that it can get the next update"));
                 while !Path::new(REACHED).exists() {
                     sleep(Duration::from_secs(5));
                 }
-                say(&format!("new slot {slot} got the release manifest"));
+                say(&format!("new slot {slot} can get the next update"));
             }
             Verdict::RolledBack(new) => say(&format!("new slot {new} did not work, back on slot {slot}")),
             Verdict::Normal => {}
@@ -393,6 +397,12 @@ fn watchdog() {
     // SAFETY: 参数是一个 int 的地址。
     if unsafe { libc::ioctl(f.as_raw_fd(), WDIOC_SETTIMEOUT as _, &mut secs) } < 0 {
         say(&format!("cannot set the watchdog timeout: {}, using the driver default", std::io::Error::last_os_error()));
+        // WDIOC_GETTIMEOUT：_IOR('W', 7, int)。H700 的看门狗最多 16 秒，不接受 30：要照实际的数喂。
+        const WDIOC_GETTIMEOUT: libc::c_ulong = 0x8004_5707;
+        // SAFETY: 参数是一个 int 的地址。
+        if unsafe { libc::ioctl(f.as_raw_fd(), WDIOC_GETTIMEOUT as _, &mut secs) } < 0 || secs <= 0 {
+            secs = 3;
+        }
     }
     let name = fs::read_to_string("/sys/class/watchdog/watchdog0/identity").unwrap_or_default();
     say(&format!("watchdog {path} ({}): restarts the device after {secs} s without a feed", name.trim()));
@@ -402,8 +412,9 @@ fn watchdog() {
         .split_whitespace()
         .find_map(|kv| kv.strip_prefix("qing.watchdog_stop=").and_then(|v| v.parse::<u64>().ok()));
     let t0 = Instant::now();
-    // 超时的三分之一喂一次。写什么都算喂；不写 'V'，qinit 没了就是真没了，要重启。
-    let every = Duration::from_secs((secs.max(3) / 3) as u64);
+    // 超时的三分之一喂一次，最多隔两秒。写什么都算喂；不写 'V'，qinit 没了就是真没了，要重启。
+    // 最多两秒是为了休眠：H700 醒来时看门狗从头数 16 秒，睡着时这里的计时停着。隔十秒的话，内核恢复硬件只剩六秒，慢一点就被重启。
+    let every = Duration::from_secs((secs.max(3) / 3).min(2) as u64);
     loop {
         if STARVE.load(Ordering::SeqCst) {
             say(&format!("watchdog feed stopped, the hardware restarts in {secs} s"));
@@ -1131,8 +1142,15 @@ fn save_boot_log() {
 /// 头十分钟十五秒存一次（开机出事多在这时），之后十分钟一次，少写 eMMC。运行时退出、关机、重启前另外各存一次。
 fn keep_boot_log() {
     for i in 0u32.. {
-        sleep(Duration::from_secs(if i < 40 { 15 } else { 600 }));
+        for _ in 0..if i < 40 { 15 } else { 600 } {
+            sleep(Duration::from_secs(1));
+            // 控制台试休眠以前要存一次：睡下以后可能回不来（qconsole 的 /api/debug/suspend）。存好了删掉这个文件。
+            if Path::new(SAVE_LOG_FILE).exists() {
+                break;
+            }
+        }
         save_boot_log();
+        let _ = fs::remove_file(SAVE_LOG_FILE);
     }
 }
 
@@ -1207,6 +1225,8 @@ fn attach_console() -> File {
 
 /// 运行时说的话也留一份在 /run/qing.log（内存里，不带终端的颜色），控制台页面能看——板子上没接串口的时候靠这个。
 const LOG_FILE: &str = "/run/qing.log";
+/// 有这个文件就马上存一次日志（`keep_boot_log`）。qconsole 里写着同一个路径。
+const SAVE_LOG_FILE: &str = "/run/qing.save-log";
 const LOG_CAP: u64 = 256 * 1024;
 
 fn spawn_runtime(console: &File, dev: bool) -> std::io::Result<std::process::Child> {

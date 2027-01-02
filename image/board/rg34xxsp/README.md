@@ -57,7 +57,7 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
 - **要的驱动都 =y**：QingOS 不装模块。defconfig 里是 =m 的要在 `kernel.config` 写 =y，比如 codec 的 DMA（`DMA_SUN6I`）。
 - **`RESET_GPIO` 关掉**：开着（=m 也算）时 Wi‑Fi 的 mmc-pwrseq-simple 把复位脚交给 reset 框架，7.2 的 reset-gpio 只认 2 格的 GPIO，全志是 3 格，网卡起不来。关掉以后它自己拿 GPIO。
 - **固件编进内核**（`CONFIG_EXTRA_FIRMWARE`）：面板驱动按 compatible 找 `panels/<compatible>.panel`，根文件系统里不用放 `/lib/firmware`。
-- **BL31 用原版**：ROCKNIX 的深睡补丁只在休眠时要。我们合盖只停 app、不睡整机（ADR 0030 第 22 条）。
+- **BL31 带休眠**：TF-A 打 ROCKNIX 的补丁，加 h700-suspend-stub。合盖就睡（ADR 0091）。
 - **U-Boot**：LPDDR4 用主线的 `anbernic_rg35xx_h700_defconfig`，LPDDR3 用 ROCKNIX 的配置加它的 TPR6 补丁。都把 `BOOTDELAY` 设成 0。
 - **两个槽**（ADR 0053 第 7 条）：启动分区上 `boot.cmd` 编成的 `boot.scr` 选槽，次数存在 `uboot.env`。槽是 `a/`、`b/`，数据盘跟着槽走。
   qinit 跑满 20 秒记成功（`qbootenv`），在线升级写另一个槽。一个槽连着三次没起来，就起另一个。

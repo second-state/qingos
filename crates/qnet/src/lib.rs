@@ -40,6 +40,8 @@ pub mod usbline;
 pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod wifi;
+#[cfg(target_os = "linux")]
+pub mod radio;
 #[cfg(not(target_os = "linux"))]
 pub mod mdns {
     pub fn start(_name: &str, _ip: std::net::Ipv4Addr) -> anyhow::Result<()> {
@@ -319,16 +321,24 @@ pub fn wifi_survey() -> Vec<nl80211::Survey> {
     Vec::new()
 }
 
+/// 热点是 iPhone 开的、它不肯让我们加入时调一次：请人去手机上打开「个人热点」那一页。调了以后还接着试（[`wifi::PHONE_WAIT`]）。
+pub type AskPhone = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// 照 `wifi` 联网，不请人去动手机：开机、掉线重连、退回原来的网用。
+pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInfo> {
+    bring_up_asking(timeout, wifi, None).await
+}
+
 /// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
 #[cfg(not(target_os = "linux"))]
-pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetInfo> {
+pub async fn bring_up_asking(_timeout: Duration, _wifi: Option<WifiCfg>, _ask_phone: Option<AskPhone>) -> Result<NetInfo> {
     Err(anyhow!("QingOS manages the network only on Linux. Here the host system does"))
 }
 
 /// 把网卡配好：给了 Wi‑Fi 就先连热点（纯 Rust 的 WPA2 握手），再 DHCP；没给或者没无线网卡就用第一块有线的。
-/// 整个过程最多等 `timeout`。开机调一次；屏上换 Wi‑Fi 时再调。
+/// 整个过程最多等 `timeout`。开机调一次；屏上换 Wi‑Fi 时再调。人在等着的时候给 `ask_phone`：iPhone 的热点会多等一会儿。
 #[cfg(target_os = "linux")]
-pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInfo> {
+pub async fn bring_up_asking(timeout: Duration, wifi: Option<WifiCfg>, ask_phone: Option<AskPhone>) -> Result<NetInfo> {
     let _busy = BUSY.lock().await;
     *WANT.lock().unwrap() = wifi.clone();
     ifconfig::up("lo").ok();
@@ -349,6 +359,7 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
         (true, false) => wait_wireless(timeout.min(Duration::from_secs(10))).await,
         (false, _) => wifi::first_wireless(),
     };
+    let tries = if wifi.is_some() && wireless.is_some() { dhcp::TRIES_WIFI } else { dhcp::TRIES };
     let ifname = match (wifi, wireless) {
         (Some(w), Some(wl)) => {
             ifconfig::up(&wl)?;
@@ -356,7 +367,7 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
             wifi::disconnect(&wl)?;
             let cfg = wifi::WifiCfg { ssid: w.ssid, psk: w.psk };
             // 连热点是同步的 socket 活，别占住 tokio 的线程。
-            let link = tokio::task::spawn_blocking(move || wifi::connect(&wl, &cfg, timeout)).await??;
+            let link = tokio::task::spawn_blocking(move || wifi::connect(&wl, &cfg, timeout, ask_phone.as_deref())).await??;
             eprintln!("[wifi] connected {} ({} dBm)", link.ifname, link.signal_dbm);
             link.ifname
         }
@@ -366,11 +377,11 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
         }
         (None, _) => ifconfig::first_interface()?,
     };
-    let timeout = timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(5));
+    let timeout = timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(tries.iter().sum::<u64>() + 1));
     ifconfig::up(&ifname)?;
     let mac = ifconfig::hwaddr(&ifname)?;
 
-    let lease = match tokio::time::timeout(timeout, dhcp::obtain(&ifname, mac)).await {
+    let lease = match tokio::time::timeout(timeout, dhcp::obtain(&ifname, mac, tries)).await {
         Ok(Ok(l)) => l,
         // 没有 DHCP（网线直接插电脑上）：给自己一个链路本地地址 169.254.x.y，mDNS 照样叫得出名字，
         // 控制台照样能开；只是上不了外网。地址从 MAC 算，每次一样。
@@ -482,6 +493,12 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
         if BUSY.try_lock().is_err() {
             continue;
         }
+        // 休眠醒来，网卡刚接上（radio）：马上重连。
+        let back = radio::BACK.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if back {
+            wait = TICK;
+            next_try = std::time::Instant::now();
+        }
         // 链路本地地址（lease_secs 是 0）不算联上：DHCP 没拿到，接着试。
         let now_up = current().filter(|i| i.lease_secs > 0 && carrier(&i.ifname));
         if let Some(info) = now_up {
@@ -526,7 +543,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
             let name = current().map(|i| i.ifname).unwrap_or_default();
             eprintln!("[net] offline ({name}), connecting again in {} s", wait.as_secs());
             on(Change::Lost(name));
-            next_try = std::time::Instant::now() + if resting { Duration::ZERO } else { wait };
+            next_try = std::time::Instant::now() + if resting || back { Duration::ZERO } else { wait };
         }
         if resting {
             continue;
@@ -626,7 +643,7 @@ fn inet_checksum(b: &[u8]) -> u16 {
 async fn renew(ifname: &str, timeout: Duration) -> Result<NetInfo> {
     let _busy = BUSY.lock().await;
     let mac = ifconfig::hwaddr(ifname)?;
-    let lease = tokio::time::timeout(timeout, dhcp::obtain(ifname, mac)).await.map_err(|_| anyhow!("not renewed in {timeout:?}"))??;
+    let lease = tokio::time::timeout(timeout, dhcp::obtain(ifname, mac, dhcp::TRIES)).await.map_err(|_| anyhow!("not renewed in {timeout:?}"))??;
     apply(ifname.to_string(), lease)
 }
 
@@ -736,6 +753,12 @@ pub fn http_client() -> Result<reqwest::Client> {
 /// 同上，一个请求最多等 `total`。
 pub fn http_client_waiting(total: Duration) -> Result<reqwest::Client> {
     Ok(builder().timeout(total).build()?)
+}
+
+/// 一个请求没成，是不是连服务器的回答都没拿到。服务器答了（404、签名不对）不算；证书不对也不算：那可能是这个版本的毛病。
+pub fn no_answer(e: &anyhow::Error) -> bool {
+    let sent = e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>());
+    sent.is_some_and(|r| r.status().is_none() && !r.is_builder()) && !e.chain().any(|c| c.to_string().contains("certificate"))
 }
 
 /// 下大文件（升级包）用：不限总时长，30 秒一个字节都没收到才算断。

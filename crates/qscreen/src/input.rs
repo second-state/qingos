@@ -390,6 +390,7 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
                         let code = u16::from_ne_bytes([ev[EV_T + 2], ev[EV_T + 3]]);
                         let value = i32::from_ne_bytes([ev[EV_T + 4], ev[EV_T + 5], ev[EV_T + 6], ev[EV_T + 7]]);
                         if ty == EV_SW && code == SW_LID {
+                            crate::LID_OPEN.store(value == 0, std::sync::atomic::Ordering::SeqCst);
                             if tx.send(Gesture::Lid(value == 1)).is_err() {
                                 return;
                             }

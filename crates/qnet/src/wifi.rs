@@ -64,7 +64,7 @@ pub fn scan_all(ifname: &str, timeout: Duration) -> Result<Vec<nl::Bss>> {
     let idx = ifindex(ifname)?;
     let mut s = nl::Nl80211::open()?;
     // 网卡正忙（刚起来、正在连）时扫描起不来：等一下再试。
-    while let Err(e) = s.trigger_scan(idx, "") {
+    while let Err(e) = s.trigger_scan(idx, "", &[]) {
         if Instant::now() + Duration::from_secs(2) >= deadline {
             return Err(e);
         }
@@ -79,9 +79,28 @@ pub fn scan_all(ifname: &str, timeout: Duration) -> Result<Vec<nl::Bss>> {
             return Err(e);
         }
         eprintln!("[wifi] the scan did not finish in {} s, the list may miss some networks", timeout.as_secs());
+        remember(&found);
         return Ok(found);
     }
-    s.scan_results(idx)
+    let found = s.scan_results(idx)?;
+    remember(&found);
+    Ok(found)
+}
+
+/// 每个名字的热点上次在哪几个频率上扫到过。加入时先只扫这几个。
+static SEEN_ON: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u32>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// 记下全扫一遍的结果，换掉以前记的。
+fn remember(found: &[nl::Bss]) {
+    let mut seen = std::collections::BTreeMap::<String, Vec<u32>>::new();
+    for b in found.iter().filter(|b| !b.ssid.is_empty()) {
+        let on = seen.entry(b.ssid.clone()).or_default();
+        if !on.contains(&b.freq) {
+            on.push(b.freq);
+        }
+    }
+    // 这一遍没扫到的留着：漏扫常有，多记一个频率只多花几十毫秒。
+    SEEN_ON.lock().unwrap().extend(seen);
 }
 
 /// 停掉这块网卡正在扫的那一遍。没在扫时内核回错。
@@ -169,7 +188,15 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
                     }
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if let Some((n, m4)) = wpa::message_3_again(&keys.kck, &frame, replay) {
+                    replay = n;
+                    match eapol.send_to(&ap, &m4) {
+                        Ok(()) => eprintln!("[wifi] the access point sent handshake message 3 again, answered"),
+                        Err(e) => eprintln!("[wifi] cannot answer the repeated handshake message 3: {e:#}"),
+                    }
+                }
+            }
             Err(e) => eprintln!("[wifi] bad key frame, ignored: {e:#}"),
         }
     }
@@ -213,12 +240,20 @@ pub fn networks(found: Vec<nl::Bss>) -> Vec<crate::Network> {
     out
 }
 
-/// 照名字和加密方式挑一个热点，取信号最强的。只有别种加密的同名热点时报错：
+/// 同名的两个频段都在时更想连哪个：分越高越好，单位是百分之一 dBm。
+/// 5 GHz 信号够用（-70 dBm 以上）就先连它。路由器的 2.4 GHz 常常比 5 GHz 强几 dB，只看信号多半连到 2.4 GHz；
+/// 12-27 到 12-29 dragon 的掌机连同一个路由器，2.4 GHz 掉线 21 次，5 GHz 连了 6 小时一次没掉。
+fn preference(b: &nl::Bss) -> i32 {
+    let good_5ghz = b.freq > 4900 && b.signal_mbm >= -7000;
+    b.signal_mbm + if good_5ghz { 10_000 } else { 0 }
+}
+
+/// 照名字和加密方式挑一个热点，取信号最强的，5 GHz 优先（[`preference`]）。只有别种加密的同名热点时报错：
 /// 有口令的不连没有密码的（那可能是假的），没有密码的也不拿去连要口令的。一个同名的都没有是 None。
 fn choose(found: Vec<nl::Bss>, ssid: &str, open: bool) -> Result<Option<nl::Bss>> {
     let want = if open { Security::Open } else { Security::Psk };
     let (good, other): (Vec<_>, Vec<_>) = found.into_iter().filter(|b| b.ssid == ssid).partition(|b| b.security == want);
-    match good.into_iter().max_by_key(|b| b.signal_mbm) {
+    match good.into_iter().max_by_key(preference) {
         Some(b) => Ok(Some(b)),
         None if other.is_empty() => Ok(None),
         None if open => bail!("the access point \"{ssid}\" is not an open network, cannot connect without a password"),
@@ -246,15 +281,16 @@ pub fn power_save(ifname: &str, on: bool) -> Result<()> {
 
 /// 连一次。握手帧等超时了再来一次：第一帧可能在我们开始听以前就过去了
 /// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。只多试一次。
-/// 口令错多半看得出来（[`wpa::handshake_from`]），那就不再试。
-pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
+/// 看着像口令错的也再试一次：热点没收到我们的第 2 帧，和口令错，在我们这头看是一样的
+/// （12-28 dragon 的掌机连 iPhone 热点：口令没错，头两次说口令错，第三次连上）。口令真错时晚几秒才说。
+pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration, ask_phone: Option<&(dyn Fn() + Send + Sync)>) -> Result<Link> {
     let started = Instant::now();
-    match connect_once(ifname, cfg, timeout) {
-        Err(e) if format!("{e:#}").contains("timeout waiting for a handshake frame") => {
-            eprintln!("[wifi] timeout waiting for a handshake frame, disconnecting and trying once more");
+    match connect_once(ifname, cfg, timeout, ask_phone) {
+        Err(e) if wpa::worth_retry(&format!("{e:#}")) => {
+            eprintln!("[wifi] {e:#}, disconnecting and trying once more");
             let _ = disconnect(ifname);
             std::thread::sleep(Duration::from_millis(500));
-            connect_once(ifname, cfg, timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(15)))
+            connect_once(ifname, cfg, timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(15)), ask_phone)
         }
         r => r,
     }
@@ -264,13 +300,36 @@ pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
 /// 以前一直等到整个过程的时限，口令输错要 80 多秒才说（12-16 dragon 在 Long Mini 上碰到）。
 const HANDSHAKE: Duration = Duration::from_secs(8);
 
+/// 关联上以后等第 1 帧多久，等不到就断开、马上重新关联（不再扫描）。最后一遍等满 [`HANDSHAKE`]，留给慢的热点。
+/// iPhone 的热点第 1 帧只发一次，关联后马上发，不重发，也不理 EAPOL-Start（iwd 的开发者查的）。没等到就不会再有，
+/// 干等 8 秒没用（12-28 dragon 的掌机抓包：六遍都是关联成功，然后什么都没有）。别的热点一秒重发一次，两秒里至少有两次。
+const FIRST_FRAME: [Duration; 4] = [Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(2), HANDSHAKE];
+
+/// iPhone 不肯让我们加入时，请人去手机上打开「个人热点」那一页，再接着试多久。
+///
+/// iPhone 离开那一页一阵以后，照样答应关联，可是不发握手第 1 帧。同一个热点，12-29 真机上 00:00 加入 14 次全成功，
+/// 00:21 加入 14 次全失败，改加入请求的哪一处都没用。苹果的说明也要人停在那一页，直到别的设备连上（support.apple.com/111785）。
+/// 苹果自己的设备经蓝牙先叫它（即时热点），所以不受影响。我们叫不了，只能请人打开，打开以后马上连上。
+pub const PHONE_WAIT: Duration = Duration::from_secs(60);
+
+/// iPhone 肯发的话，关联后几十毫秒就发第 1 帧。等一秒没有，就重新来。
+const PHONE_FRAME: Duration = Duration::from_secs(1);
+
+/// 没等到第 1 帧、热点又是 iPhone 开的，错误后面加上这几个字：屏上的提示认它。
+pub const FROM_AN_IPHONE: &str = "this is an iPhone hotspot";
+
+/// 热点是不是 iPhone、iPad 开的：信标里有苹果的厂商元素（00‑17‑F2，类型 6）。
+fn from_an_iphone(ies: &[u8]) -> bool {
+    crate::nl80211::elements(ies).any(|(id, body)| id == 221 && body.starts_with(&[0x00, 0x17, 0xF2, 0x06]))
+}
+
 /// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。没有密码的连上就放行了。整个过程最多等 `timeout`。
-fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
+fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration, ask_phone: Option<&(dyn Fn() + Send + Sync)>) -> Result<Link> {
     let open = cfg.psk.is_empty();
     if !open && !(8..=63).contains(&cfg.psk.len()) {
         bail!("the Wi‑Fi password must be 8 to 63 characters");
     }
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
     let idx = ifindex(ifname)?;
     let own = crate::ifconfig::hwaddr(ifname)?;
     let mut s = nl::Nl80211::open()?;
@@ -278,48 +337,64 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     // 把这次连接断掉（11-29 真机：「关联上了，开始握手」紧跟着「热点要重新握手：断开」，再等 20 秒超时）。
     LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-    // 1. 扫描，找这个名字的热点，取信号最强的。扫不到就再扫，热点可能刚起来。
-    let bss = loop {
-        if let Err(e) = s.trigger_scan(idx, &cfg.ssid) {
-            // 网卡正忙（刚起来、上一次扫描没完）：等一下再来。
-            eprintln!("[wifi] {e:#}, scanning again soon");
-            std::thread::sleep(Duration::from_secs(2));
-            if Instant::now() + Duration::from_secs(3) >= deadline {
-                return Err(e);
-            }
-            continue;
-        }
-        let done = s.wait_scan_done(idx, deadline)?;
-        let found = if done { choose(s.scan_results(idx)?, &cfg.ssid, open)? } else { None };
-        match found {
-            Some(b) => break b,
-            None if Instant::now() + Duration::from_secs(3) < deadline => {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            None => bail!("cannot find the access point \"{}\"", cfg.ssid),
-        }
-    };
+    // 1. 扫描。
+    let mut bss = find_ap(&mut s, idx, &cfg.ssid, open, deadline)?;
     eprintln!("[wifi] found {}: {} dBm, {} MHz", cfg.ssid, bss.signal_mbm / 100, bss.freq);
 
-    let link = Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 };
+    let link = |bss: &nl::Bss| Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 };
     // 没有密码的：关联上就能走数据，没有握手和钥匙。
     if open {
         s.connect_open(idx, &cfg.ssid, &bss.bssid, bss.freq)?;
         s.wait_connected(idx, deadline)?;
         eprintln!("[wifi] associated, no password on this network");
         after_connect(&mut s, idx);
-        return Ok(link);
+        return Ok(link(&bss));
     }
 
     // 2. 连接：内核管认证和关联；钥匙由我们握手之后装，所以 802.1X 的门先关着。
-    let eapol = wpa::Eapol::open(idx)?;
-    s.connect(idx, &cfg.ssid, &bss.bssid, bss.freq)?;
-    s.wait_connected(idx, deadline)?;
-    eprintln!("[wifi] associated, starting the handshake");
-
-    // 3. 四次握手。
+    // 3. 四次握手。没等到第 1 帧就重新关联。
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
-    let keys = wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline.min(Instant::now() + HANDSHAKE))?;
+    let phone = from_an_iphone(&bss.ies);
+    // 请人去动手机了：等到什么时候。
+    let mut asked: Option<Instant> = None;
+    let mut round = 0;
+    let (eapol, keys) = loop {
+        let first = if asked.is_some() { PHONE_FRAME } else { FIRST_FRAME[round] };
+        let e = match shake(&mut s, idx, &cfg.ssid, &bss, &pmk, own, first, deadline) {
+            Ok(done) => break done,
+            Err(e) => e,
+        };
+        // 人动热点的时候，它可能正好重开，关联不上：接着试。走到握手里面的错不再试，那可能是口令不对。
+        let why = format!("{e:#}");
+        if !wpa::no_first_frame(&why) && (asked.is_none() || why.contains("handshake")) {
+            return Err(e);
+        }
+        round += 1;
+        if let (true, Some(ask)) = (phone, ask_phone) {
+            let until = *asked.get_or_insert_with(|| {
+                eprintln!("[wifi] the iPhone did not send handshake message 1: asking for its Personal Hotspot page, trying for {} s more", PHONE_WAIT.as_secs());
+                ask();
+                Instant::now() + PHONE_WAIT
+            });
+            // 时限也放宽：扫描可能已经用掉了大半。
+            deadline = deadline.max(until + HANDSHAKE);
+            if Instant::now() >= until {
+                return Err(e.context(FROM_AN_IPHONE));
+            }
+        } else {
+            if round == FIRST_FRAME.len() || Instant::now() + FIRST_FRAME[0] >= deadline {
+                return Err(if phone { e.context(FROM_AN_IPHONE) } else { e });
+            }
+            eprintln!("[wifi] the access point did not send handshake message 1, associating again (try {} of {})", round + 1, FIRST_FRAME.len());
+        }
+        disconnect(ifname)?;
+        // 把自己断开的那个事件收掉：不然下一遍等关联时把它当成热点断开。
+        let _ = s.next_disconnect(idx, Duration::from_millis(300));
+        // 人在手机上动过热点，它可能换了信道和地址：再找一遍。只扫已知的频率，零点几秒。
+        if asked.is_some() {
+            bss = find_ap(&mut s, idx, &cfg.ssid, open, deadline)?;
+        }
+    };
 
     // 4. 装钥匙，放行。
     s.new_key_pairwise(idx, &bss.bssid, &keys.tk)?;
@@ -337,7 +412,85 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     // 6. 看着热点后来发的钥匙帧：每小时换组播钥匙（不答就被踢，11-20 真机上整点 10 分掉一次），要重新握手就断开重连。
     let (kname, bssid) = (ifname.to_string(), bss.bssid);
     let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, pmk, own, bssid, keys, link_gen));
-    Ok(link)
+    Ok(link(&bss))
+}
+
+/// 只扫 `on` 这几个频率。只认这一遍真听到的：内核还留着三十秒里的旧结果，热点可能已经不在那里了。
+fn find_on(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, on: &[u32], deadline: Instant) -> Result<Option<nl::Bss>> {
+    let began = Instant::now();
+    s.trigger_scan(idx, ssid, on)?;
+    if !s.wait_scan_done(idx, deadline.min(began + Duration::from_secs(3)))? {
+        return Ok(None);
+    }
+    let age = began.elapsed().as_millis() as u32 + 50;
+    choose(s.scan_results(idx)?.into_iter().filter(|b| b.seen_ms_ago.is_some_and(|ms| ms <= age)).collect(), ssid, open)
+}
+
+/// 扫描，找这个名字的热点，取信号最强的。扫不到就再扫，热点可能刚起来。
+/// 先只扫它上次在的频率，零点几秒；全扫一遍要五秒左右（12-28 RG34XXSP），加入的时间大半花在这里。
+fn find_ap(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, deadline: Instant) -> Result<nl::Bss> {
+    let on = SEEN_ON.lock().unwrap().get(ssid).cloned().unwrap_or_default();
+    if !on.is_empty() {
+        // 多听几遍：iPhone 的热点有时 307 毫秒才发一次信标（12-28 真机），内核每个信道只停 60 到 110 毫秒。
+        for _ in 0..4 {
+            match find_on(s, idx, ssid, open, &on, deadline) {
+                Ok(Some(b)) => return Ok(b),
+                Ok(None) => {}
+                Err(e) => eprintln!("[wifi] cannot scan only {on:?} MHz: {e:#}"),
+            }
+        }
+        eprintln!("[wifi] {ssid} did not answer on {on:?} MHz, scanning all channels");
+    }
+    loop {
+        if let Err(e) = s.trigger_scan(idx, ssid, &[]) {
+            // 网卡正忙（刚起来、上一次扫描没完）：等一下再来。
+            eprintln!("[wifi] {e:#}, scanning again soon");
+            std::thread::sleep(Duration::from_secs(2));
+            if Instant::now() + Duration::from_secs(3) >= deadline {
+                return Err(e);
+            }
+            continue;
+        }
+        let done = s.wait_scan_done(idx, deadline)?;
+        let found = if done {
+            let all = s.scan_results(idx)?;
+            remember(&all);
+            choose(all, ssid, open)?
+        } else {
+            None
+        };
+        match found {
+            Some(b) => return Ok(b),
+            None if Instant::now() + Duration::from_secs(3) < deadline => {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            None => bail!("cannot find the access point \"{}\"", ssid),
+        }
+    }
+}
+
+/// 关联一遍，走四次握手，不装钥匙。`first` 是等第 1 帧多久。
+#[allow(clippy::too_many_arguments)]
+fn shake(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
+    // 每遍开新的 socket：上一遍迟到的第 1 帧不能算到这一遍。
+    let eapol = wpa::Eapol::open(idx)?;
+    s.connect(idx, ssid, &bss.bssid, bss.freq)?;
+    s.wait_connected(idx, deadline)?;
+    eprintln!("[wifi] associated, starting the handshake");
+    let now = Instant::now();
+    match wpa::handshake(&eapol, pmk, own, bss.bssid, deadline.min(now + first), deadline.min(now + HANDSHAKE)) {
+        Ok(k) => Ok((eapol, k)),
+        Err(e) => {
+            // 查为什么没连上要靠这两行：收发了多少（断开以后就没有了），热点在握手中间断开过的话是什么原因码。
+            if let Some(c) = s.station_counts(idx) {
+                eprintln!("[wifi] handshake failed, link counters: {c}");
+            }
+            if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_millis(50)) {
+                eprintln!("[wifi] disconnected during the handshake: reason {reason}{}", if by_ap { ", by the access point" } else { "" });
+            }
+            Err(e)
+        }
+    }
 }
 
 /// 连上以后都要做的。返回这是第几次连接（[`LINK_GEN`]）。
@@ -412,12 +565,14 @@ pub mod nl {
     const ATTR_STA_FLAGS2: u16 = 67;
     const ATTR_WIPHY_FREQ: u16 = 38;
     const ATTR_IE: u16 = 42;
+    const ATTR_SCAN_FREQUENCIES: u16 = 44;
     const ATTR_SCAN_SSIDS: u16 = 45;
     const ATTR_SSID: u16 = 52;
     const ATTR_AUTH_TYPE: u16 = 53;
     const ATTR_CONTROL_PORT: u16 = 68;
     const ATTR_PRIVACY: u16 = 70;
     const ATTR_STATUS_CODE: u16 = 72;
+    const ATTR_TIMED_OUT: u16 = 65;
     const ATTR_REASON_CODE: u16 = 54;
     const ATTR_DISCONNECTED_BY_AP: u16 = 71;
     const ATTR_CIPHER_SUITES_PAIRWISE: u16 = 73;
@@ -672,9 +827,15 @@ pub mod nl {
             Msg::new(self.family, flags, self.seq, cmd)
         }
 
-        pub fn trigger_scan(&mut self, idx: u32, ssid: &str) -> Result<()> {
+        /// `freqs` 是只扫哪几个频率（MHz），空的是全扫。`dwell` 是每个频率停多久（单位 1.024 毫秒），0 是照内核的。
+        pub fn trigger_scan(&mut self, idx: u32, ssid: &str, freqs: &[u32]) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_TRIGGER_SCAN);
             m.u32(ATTR_IFINDEX, idx).nested(ATTR_SCAN_SSIDS, &[(1, ssid.as_bytes())]);
+            if !freqs.is_empty() {
+                let list: Vec<[u8; 4]> = freqs.iter().map(|f| f.to_ne_bytes()).collect();
+                let items: Vec<(u16, &[u8])> = list.iter().enumerate().map(|(i, f)| (i as u16 + 1, &f[..])).collect();
+                m.nested(ATTR_SCAN_FREQUENCIES, &items);
+            }
             self.request(m).context("cannot start the scan")?;
             Ok(())
         }
@@ -713,6 +874,13 @@ pub mod nl {
             Ok(self.request(m)?.iter().filter_map(|r| crate::nl80211::parse_station(&r.attrs)).collect())
         }
 
+        /// 和热点之间收发了多少，写日志用（[`crate::nl80211::station_counts`]）。
+        pub fn station_counts(&mut self, idx: u32) -> Option<String> {
+            let mut m = self.cmd(NLM_F_DUMP, CMD_GET_STATION);
+            m.u32(ATTR_IFINDEX, idx);
+            self.request(m).ok()?.iter().find_map(|r| crate::nl80211::station_counts(&r.attrs))
+        }
+
         /// 每个信道的忙闲（GET_SURVEY 的 dump）。驱动不支持时内核回错。
         pub fn surveys(&mut self, idx: u32) -> Result<Vec<crate::nl80211::Survey>> {
             let mut m = self.cmd(NLM_F_DUMP, CMD_GET_SURVEY);
@@ -727,7 +895,7 @@ pub mod nl {
             Ok(())
         }
 
-        pub fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32) -> Result<()> {
+        pub(crate) fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_CONNECT);
             m.u32(ATTR_IFINDEX, idx)
                 .attr(ATTR_SSID, ssid.as_bytes())
@@ -764,6 +932,10 @@ pub mod nl {
                 _ if event_ifindex(r) != Some(idx) => None,
                 CMD_CONNECT => {
                     let a = attrs(&r.attrs);
+                    // 热点一直没答时，内核也给状态码 1，另外带这个标记：那不是热点拒绝。
+                    if find(&a, ATTR_TIMED_OUT).is_some() {
+                        return Some(Err(anyhow!("timeout, the access point did not answer")));
+                    }
                     let status = find(&a, ATTR_STATUS_CODE).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).unwrap_or(0);
                     Some(if status == 0 { Ok(()) } else { Err(anyhow!("the access point refused the association (status code {status})")) })
                 }
@@ -1076,6 +1248,19 @@ pub mod wpa {
         Ok(Some(Rekey { gtk_idx, gtk, rsc, replay: k.replay, reply }))
     }
 
+    /// 热点重发了第 3 帧：它没收到我们的第 4 帧。验过就拼好第 4 帧和新的重放计数；钥匙不重装（重装会让加密的计数从头来）。
+    /// 不回的话热点一直当握手没完，不放行数据。不是这种帧回 None。
+    pub fn message_3_again(kck: &[u8; 16], frame: &[u8], last_replay: u64) -> Option<(u64, Vec<u8>)> {
+        let k = parse(frame)?;
+        let want = KI_PAIRWISE | KI_INSTALL | KI_ACK | KI_MIC;
+        if k.key_info & want != want || k.replay <= last_replay || mic(kck, frame) != k.mic {
+            return None;
+        }
+        let mut m4 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC | KI_SECURE, k.replay, &[0u8; 32], &[]);
+        sign(kck, &mut m4);
+        Some((k.replay, m4))
+    }
+
     /// EAPOL 走原始 socket：只收发 0x888E 这一种。
     pub struct Eapol {
         fd: OwnedFd,
@@ -1160,6 +1345,21 @@ pub mod wpa {
             let mut mac = [0u8; 6];
             mac.copy_from_slice(&from.sll_addr[..6]);
             Ok(Some((mac, buf)))
+        }
+    }
+
+    /// 握手要的两样：收一帧、发一帧。测试里换成假的热点。
+    pub trait Wire {
+        fn recv(&self, deadline: Instant) -> Result<Vec<u8>>;
+        fn send_to(&self, dst: &[u8; 6], frame: &[u8]) -> Result<()>;
+    }
+
+    impl Wire for Eapol {
+        fn recv(&self, deadline: Instant) -> Result<Vec<u8>> {
+            Eapol::recv(self, deadline)
+        }
+        fn send_to(&self, dst: &[u8; 6], frame: &[u8]) -> Result<()> {
+            Eapol::send_to(self, dst, frame)
         }
     }
 
@@ -1255,12 +1455,15 @@ pub mod wpa {
     }
 
     /// 四次握手。热点发 1，我们答 2，热点发 3（带组播钥匙），我们答 4。
-    pub fn handshake(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], deadline: Instant) -> Result<Keys> {
+    /// `first` 是第 1 帧最晚什么时候到，`deadline` 是整个握手的时限。
+    pub fn handshake(sock: &impl Wire, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], first: Instant, deadline: Instant) -> Result<Keys> {
         // 第 1 帧：带热点的随机数。
         let m1 = loop {
-            let f = sock.recv(deadline)?;
-            if let Some(k) = parse(&f).filter(is_msg1) {
-                break k;
+            let f = sock.recv(first).map_err(|e| if Instant::now() >= first { anyhow!("{NO_FIRST_FRAME}") } else { e })?;
+            match parse(&f) {
+                Some(k) if is_msg1(&k) => break k,
+                Some(k) => eprintln!("[wifi] key frame ignored while waiting for handshake message 1: key info {:#06x}", k.key_info),
+                None => eprintln!("[wifi] frame ignored while waiting for handshake message 1: {} bytes", f.len()),
             }
         };
         handshake_from(sock, pmk, own, ap, &m1, deadline)
@@ -1272,11 +1475,26 @@ pub mod wpa {
     }
 
     /// 第 2 帧答了几次，热点还是重发第 1 帧，就算口令不对。
-    const ANSWERS: u32 = 3;
+    const ANSWERS: usize = 3;
+    /// 同时要过了这么久：有的热点重发得很快，几帧之内还来不及收到我们的第 2 帧，不能就算口令不对。
+    const ANSWERS_IN: Duration = Duration::from_millis(1500);
+
+    /// 一直没等到第 1 帧。前半句和等别的帧超时一样：屏上的提示认它。
+    const NO_FIRST_FRAME: &str = "timeout waiting for a handshake frame: the access point did not send message 1";
+
+    /// 是不是没等到第 1 帧。
+    pub fn no_first_frame(why: &str) -> bool {
+        why.contains(NO_FIRST_FRAME)
+    }
+
+    /// 握手的这个错值不值得从扫描起再来一次：都可能只是丢了帧。没等到第 1 帧的已经重新关联过几遍，不再来。
+    pub fn worth_retry(why: &str) -> bool {
+        !no_first_frame(why) && ["timeout waiting for a handshake frame", "handshake message 2", "handshake message 3 after", "MIC of handshake message 3"].iter().any(|k| why.contains(k))
+    }
 
     /// 已经收到第 1 帧，接着握手：连着网时热点重新握手也走这里。
     /// 口令不对时热点不认第 2 帧的 MIC，也不说，只重发第 1 帧。没收到第 2 帧也是重发：所以每次都再答，答够了才算口令不对。
-    pub fn handshake_from(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], m1: &KeyFrame, deadline: Instant) -> Result<Keys> {
+    pub fn handshake_from(sock: &impl Wire, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], m1: &KeyFrame, deadline: Instant) -> Result<Keys> {
         let rng = ring::rand::SystemRandom::new();
         let mut snonce = [0u8; 32];
         ring::rand::SecureRandom::fill(&rng, &mut snonce).map_err(|_| anyhow!("cannot get random numbers"))?;
@@ -1288,32 +1506,42 @@ pub mod wpa {
             sock.send_to(&ap, &m2)?;
             Ok(ptk)
         };
-        let (mut keys, mut first, mut answers) = (answer(&m1.nonce, m1.replay)?, m1.replay, 1);
+        // 每答一次记下那次的钥匙和重放计数：热点重发第 1 帧时可能换随机数，它的第 3 帧却可能是答前一次的
+        // （重发的第 1 帧和我们的第 2 帧在路上错过）。只留最后一次的钥匙，MIC 就对不上，口令对也连不上。
+        let started = Instant::now();
+        let mut tries = vec![(answer(&m1.nonce, m1.replay)?, m1.replay)];
+        eprintln!("[wifi] got handshake message 1, sent message 2");
+        let mut bad_mic = false;
         // 第 3 帧：验 MIC，解出组播钥匙。
-        let m3 = loop {
+        let (keys, m3) = loop {
+            let answers = tries.len();
             let f = match sock.recv(deadline) {
+                Err(_) if bad_mic && Instant::now() >= deadline => bail!("the MIC of handshake message 3 does not match"),
                 Err(_) if answers > 1 && Instant::now() >= deadline => bail!("no handshake message 3 after {answers} answers: probably a wrong password"),
                 f => f?,
             };
             let Some(k) = parse(&f) else { continue };
             if is_msg1(&k) {
-                if answers >= ANSWERS {
+                if answers >= ANSWERS && started.elapsed() >= ANSWERS_IN {
                     bail!("the access point did not accept handshake message 2 ({answers} times): probably a wrong password");
                 }
-                (keys, first) = (answer(&k.nonce, k.replay)?, k.replay);
-                answers += 1;
+                tries.push((answer(&k.nonce, k.replay)?, k.replay));
+                eprintln!("[wifi] the access point sent handshake message 1 again, answered ({} times)", tries.len());
                 continue;
             }
             if k.key_info & KI_PAIRWISE == 0 || k.key_info & KI_MIC == 0 || k.key_info & KI_INSTALL == 0 {
                 continue;
             }
-            if mic(&keys[..16], &f) != k.mic {
-                bail!("the MIC of handshake message 3 does not match: probably a wrong password");
-            }
-            if k.replay <= first {
+            // 对不上的不收，接着等：热点会重发。热点肯发第 3 帧，就是认了我们的第 2 帧，所以这不说明口令错。
+            let Some((keys, first)) = tries.iter().rev().find(|(keys, _)| mic(&keys[..16], &f) == k.mic) else {
+                eprintln!("[wifi] the MIC of handshake message 3 does not match, waiting for another one");
+                bad_mic = true;
+                continue;
+            };
+            if k.replay <= *first {
                 continue;
             }
-            break k;
+            break (*keys, k);
         };
         let (kck, kek, tk) = (&keys[..16], &keys[16..32], &keys[32..48]);
         let plain = if m3.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &m3.data).ok_or_else(|| anyhow!("cannot unwrap the group key"))? } else { m3.data.clone() };
@@ -1322,6 +1550,7 @@ pub mod wpa {
         let mut m4 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC | KI_SECURE, m3.replay, &[0u8; 32], &[]);
         sign(kck, &mut m4);
         sock.send_to(&ap, &m4)?;
+        eprintln!("[wifi] got handshake message 3, sent message 4");
         let mut tk16 = [0u8; 16];
         tk16.copy_from_slice(tk);
         let mut rsc = [0u8; 6];
@@ -1580,6 +1809,135 @@ mod tests {
         let k2 = wpa::parse(&f).unwrap();
         assert_eq!(wpa::mic(&kck, &f), k2.mic);
         assert!(wpa::parse(&[0u8; 10]).is_none());
+    }
+
+    /// 假的热点：先发排好的第 1 帧，收到第 2 帧就验，`accept` 说认第几次答的，认了就发第 3 帧。
+    struct FakeAp {
+        pmk: [u8; 32],
+        nonces: Vec<[u8; 32]>,
+        accept: Option<usize>,
+        queue: std::cell::RefCell<std::collections::VecDeque<Vec<u8>>>,
+        answers: std::cell::Cell<usize>,
+        done: std::cell::Cell<bool>,
+    }
+
+    const STA: [u8; 6] = [2; 6];
+    const AP: [u8; 6] = [4; 6];
+
+    impl FakeAp {
+        fn new(password: &str, nonces: Vec<[u8; 32]>, accept: Option<usize>) -> FakeAp {
+            let ki = wpa::KI_VERSION_2 | wpa::KI_PAIRWISE | wpa::KI_ACK;
+            let queue = nonces.iter().enumerate().map(|(i, n)| wpa::build(ki, i as u64 + 1, n, &[])).collect();
+            FakeAp { pmk: wpa::pmk(password, b"phone"), nonces, accept, queue: std::cell::RefCell::new(queue), answers: Default::default(), done: Default::default() }
+        }
+    }
+
+    impl wpa::Wire for FakeAp {
+        fn recv(&self, deadline: Instant) -> Result<Vec<u8>> {
+            if let Some(f) = self.queue.borrow_mut().pop_front() {
+                return Ok(f);
+            }
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            bail!("timeout waiting for a handshake frame")
+        }
+
+        fn send_to(&self, _dst: &[u8; 6], frame: &[u8]) -> Result<()> {
+            let k = wpa::parse(frame).unwrap();
+            if k.key_info & wpa::KI_SECURE != 0 {
+                self.done.set(true);
+                return Ok(());
+            }
+            let n = self.answers.replace(self.answers.get() + 1);
+            if self.accept != Some(n) {
+                return Ok(());
+            }
+            let ptk = wpa::ptk(&self.pmk, &AP, &STA, &self.nonces[n], &k.nonce);
+            if wpa::mic(&ptk[..16], frame) != k.mic {
+                return Ok(()); // 口令不对：热点不说话
+            }
+            let mut kde = vec![0xdd, 22, 0x00, 0x0F, 0xAC, 0x01, 0x01, 0x00];
+            kde.extend_from_slice(&[7u8; 16]);
+            let ki = wpa::KI_VERSION_2 | wpa::KI_PAIRWISE | wpa::KI_INSTALL | wpa::KI_ACK | wpa::KI_MIC | wpa::KI_SECURE | wpa::KI_ENCRYPTED;
+            let mut m3 = wpa::build(ki, 50, &self.nonces[n], &wpa::aes_key_wrap(&ptk[16..32].try_into().unwrap(), &kde));
+            wpa::sign(&ptk[..16], &mut m3);
+            // 排在已经在路上的第 1 帧后面。
+            self.queue.borrow_mut().push_back(m3);
+            Ok(())
+        }
+    }
+
+    fn shake(ap: &FakeAp) -> Result<wpa::Keys> {
+        wpa::handshake(ap, &wpa::pmk("right-password", b"phone"), STA, AP, Instant::now() + Duration::from_millis(100), Instant::now() + Duration::from_millis(100))
+    }
+
+    /// 热点换了随机数重发第 1 帧，第 3 帧却是答第一次的：照样连上。
+    #[test]
+    fn message_3_may_answer_an_earlier_message_1() {
+        let ap = FakeAp::new("right-password", vec![[1; 32], [2; 32]], Some(0));
+        assert_eq!(shake(&ap).unwrap().gtk, vec![7; 16]);
+        assert!(ap.done.get(), "回了第 4 帧");
+    }
+
+    /// 连上以后热点重发第 3 帧：回第 4 帧，计数照它的。旧的、MIC 不对的不回。
+    #[test]
+    fn a_repeated_message_3_gets_message_4_again() {
+        let kck = [9u8; 16];
+        let ki = wpa::KI_VERSION_2 | wpa::KI_PAIRWISE | wpa::KI_INSTALL | wpa::KI_ACK | wpa::KI_MIC | wpa::KI_SECURE | wpa::KI_ENCRYPTED;
+        let mut m3 = wpa::build(ki, 51, &[1; 32], &[0; 24]);
+        wpa::sign(&kck, &mut m3);
+        let (n, m4) = wpa::message_3_again(&kck, &m3, 50).unwrap();
+        assert_eq!((n, wpa::parse(&m4).unwrap().replay), (51, 51));
+        assert!(wpa::message_3_again(&kck, &m3, 51).is_none(), "重放的");
+        assert!(wpa::message_3_again(&[8; 16], &m3, 50).is_none(), "MIC 不对");
+    }
+
+    /// 热点一口气重发好几帧，不能就算口令不对。
+    #[test]
+    fn a_burst_of_message_1_is_not_a_wrong_password() {
+        let ap = FakeAp::new("right-password", vec![[1; 32]; 5], Some(4));
+        assert!(shake(&ap).is_ok());
+    }
+
+    /// 热点一帧也没发：认得出来，由重新关联来补，不从扫描再来。
+    #[test]
+    fn a_silent_access_point_is_told_apart() {
+        let e = shake(&FakeAp::new("right-password", vec![], None)).err().unwrap().to_string();
+        assert!(wpa::no_first_frame(&e), "{e}");
+        assert!(e.contains("timeout waiting for a handshake frame"), "屏上的提示认这句");
+        assert!(!wpa::worth_retry(&e));
+        assert!(wpa::worth_retry("timeout waiting for a handshake frame"));
+    }
+
+    /// 口令真错：说得出来，而且会再试一次。
+    #[test]
+    fn a_wrong_password_is_still_named() {
+        let e = shake(&FakeAp::new("other-password", vec![[1; 32]; 3], Some(0))).err().unwrap().to_string();
+        assert!(e.contains("probably a wrong password"), "{e}");
+        assert!(wpa::worth_retry(&e));
+        assert!(!wpa::worth_retry("cannot find the access point \"phone\""));
+    }
+
+    /// 同名的两个频段：5 GHz 够强就连它，太弱还是连 2.4 GHz。
+    #[test]
+    fn a_good_5ghz_twin_wins() {
+        let on = |freq: u32, dbm: i32| nl::Bss { freq, ..bss("Home", dbm, Security::Psk) };
+        let pick = |found: Vec<nl::Bss>| choose(found, "Home", false).unwrap().unwrap().freq;
+        assert_eq!(pick(vec![on(2452, -40), on(5180, -58)]), 5180);
+        assert_eq!(pick(vec![on(5180, -76), on(2452, -60)]), 2452);
+        assert_eq!(pick(vec![on(5180, -68), on(5745, -50), on(2452, -30)]), 5745, "都是 5 GHz 比信号");
+        assert_eq!(pick(vec![on(2452, -60), on(2412, -50)]), 2412);
+    }
+
+    /// iPhone 17 的热点 12-28 发的信标，去掉长的。
+    #[test]
+    fn an_iphone_hotspot_is_known_by_its_beacon() {
+        let phone = [1, 2, 0x82, 0x84, 221, 6, 0x00, 0x17, 0xF2, 0x06, 0x01, 0x01, 221, 4, 0x00, 0x10, 0x18, 0x02];
+        assert!(from_an_iphone(&phone));
+        // 路由器：博通和微软的厂商元素。
+        assert!(!from_an_iphone(&[1, 2, 0x82, 0x84, 221, 4, 0x00, 0x10, 0x18, 0x02, 221, 4, 0x00, 0x50, 0xF2, 0x02]));
+        // 元素不全、空的。
+        assert!(!from_an_iphone(&[221, 9, 0x00, 0x17, 0xF2, 0x06]));
+        assert!(!from_an_iphone(&[]));
     }
 
     fn bss(ssid: &str, dbm: i32, security: Security) -> nl::Bss {

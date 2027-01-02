@@ -16,9 +16,10 @@ pub const CHECK: &str = "/var/qing/power-off-sleep-check.json";
 /// 这次开机写过开机固件：醒来要从卡上的固件走，它和正在跑的不是一份。重启以前不断电睡。
 static FIRMWARE_WRITTEN: AtomicBool = AtomicBool::new(false);
 
-/// 要写开机固件了。`false`：看过了，一样，没写。
-pub fn firmware_written(yes: bool) {
-    FIRMWARE_WRITTEN.store(yes, Ordering::SeqCst);
+/// 要写开机固件了。给出以前的值：看过了一样、没写，就拿它改回去。
+/// 不能直接改成 `false`：一次开机里装两个升级，第二个的固件和第一个一样，但和正在跑的还是两份。
+pub fn firmware_written(yes: bool) -> bool {
+    FIRMWARE_WRITTEN.swap(yes, Ordering::SeqCst)
 }
 
 /// 内核说的一样东西：status、failures、last_sleep、last_step。没有是空的。

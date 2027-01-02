@@ -101,7 +101,7 @@ fn main() {
         uptime().unwrap_or_else(|| t0.elapsed().as_secs_f64())
     ));
 
-    // 这次启动算不算成功：运行时跑满 20 秒没退就算；新装的槽还要取到发布清单（ADR 0069）。systemd-boot 的试次数计数靠这个清零，
+    // 这次启动算不算成功：运行时跑满 20 秒没退就算；新装的槽还要证明收得到下一次升级（ADR 0069、0093）。systemd-boot 的试次数计数靠这个清零，
     // 升级坏了就会在三次之后退回上一个槽（见 image/board/unoq/README.md 的 OTA 一节）。
     // 看的是同一个运行时进程连着跑了 20 秒：起来就崩、两秒一重起的不算（2026-12-02 板子上没 key 时一直重起，却记了成功）。
     std::thread::spawn(|| {
@@ -122,11 +122,11 @@ fn main() {
         let slot = current_slot();
         match verdict(Path::new(FILE), &slot) {
             Verdict::Wait => {
-                say(&format!("new slot {slot}: the start counts as good after it gets the release manifest"));
+                say(&format!("new slot {slot}: the start counts as good after it shows that it can get the next update"));
                 while !Path::new(REACHED).exists() {
                     sleep(Duration::from_secs(5));
                 }
-                say(&format!("new slot {slot} got the release manifest"));
+                say(&format!("new slot {slot} can get the next update"));
             }
             Verdict::RolledBack(new) => say(&format!("new slot {new} did not work, back on slot {slot}")),
             Verdict::Normal => {}

@@ -1159,24 +1159,137 @@ pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_
 /// 盖子合上这么久就休眠。也是醒了以后盖子还合着、再睡之前等的时间：开盖的事件要到，电源键按醒的人要来得及开盖。
 pub(crate) const LID_SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// 盖子合着、电量低到这里又没在充电：不睡了，存档关机。睡着时每小时约掉 4%，不能睡到没电：
+/// rg34xxsp 睡着时锁着内存的引脚，断了电锁还在，下次可能开不了机（读代码推断，没在真机上试，固件也改了）。
+pub(crate) const SLEEP_OFF_AT: u8 = 10;
+
+/// 睡多久醒来看一次电量（秒）：照每小时掉 5% 算，到 [`SLEEP_OFF_AT`] 以前醒。最短半小时，最长 4 小时。
+/// 醒了盖子还合着，过 [`LID_SLEEP_AFTER`] 再走一遍 [`lid_sleep`]：够低就关机，不够就接着睡。
+fn sleep_look_after(percent: u8) -> u64 {
+    (percent.saturating_sub(SLEEP_OFF_AT) as u64 * 3600 / 5).clamp(30 * 60, 4 * 3600)
+}
+
+/// 这一觉怎么睡：断不断电，RTC 闹钟定多久。
+#[derive(Debug, PartialEq)]
+struct Nap {
+    power_off: bool,
+    alarm: Option<u64>,
+}
+
+/// 先平常睡，开盖就醒；睡满 `after` 秒改成断电睡（qcore::power_off_sleep），那以后只有电源键能醒。
+/// 在充电就一直平常睡：不用省电，开盖就醒更好用。`after` 是 None 就不断电。
+fn nap(slept: f64, after: Option<u64>, charge: Option<crate::Charge>) -> Nap {
+    let look = charge.map(|c| sleep_look_after(c.power.percent));
+    match after.filter(|_| charge.is_some_and(|c| !c.power.charging)) {
+        // 闹钟按秒走，早醒几秒也算睡满。断电那次也定闹钟：没断成时固件退回平常睡，还要靠它醒来看电量。
+        Some(after) if slept + 5.0 >= after as f64 => Nap { power_off: true, alarm: look },
+        Some(after) => Nap { power_off: false, alarm: look.map(|l| l.min((after as f64 - slept).ceil() as u64)) },
+        None => Nap { power_off: false, alarm: look },
+    }
+}
+
+/// RTC 闹钟：过这么多秒叫醒，None 是清掉。先清再定：还有没到点的闹钟时直接写会报忙。
+fn wake_alarm(secs: Option<u64>) {
+    const ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
+    let cleared = std::fs::write(ALARM, "0");
+    if let Err(e) = secs.map_or(cleared, |n| std::fs::write(ALARM, format!("+{n}"))) {
+        eprintln!("[screen] cannot set the alarm for the battery check: {e}");
+    }
+}
+
 /// 该不该休眠：机型开了合盖休眠、盖子合了一会儿、不在关机、离上一次试也过了一会儿。
+/// 正在升级、正在装 app 时不睡：睡下就断网，写到一半停在那里。
 pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
     let waited = |t: Option<Instant>| t.is_none_or(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER);
-    v.lid_sleep && v.lid_closed && !matches!(v.sys, Sys::Off { .. }) && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER) && waited(v.slept_at)
+    let busy = matches!(v.sys, Sys::Off { .. }) || v.update.busy.is_some() || v.market.busy.is_some();
+    v.lid_sleep && v.lid_closed && !busy && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER) && waited(v.slept_at)
 }
 
 /// 休眠：先替游戏存一份（睡着睡着没电了，开机能接着玩），再往 /sys/power/state 写 mem。写的这一下要到醒了才回来。
 /// 开盖、按电源键会醒。醒了盖子还合着（电源键按醒的）：过 [`LID_SLEEP_AFTER`] 再睡。
 /// 单调钟在睡着时不走，所以「盖子合久了关机」只算醒着的时间：睡了一夜不会一开盖就关机。
-pub(crate) fn lid_sleep(v: &mut View) {
+pub(crate) fn lid_sleep(v: &mut View, bus: &Bus) {
+    lid_sleep_with(v, bus, crate::charge());
+}
+
+fn lid_sleep_with(v: &mut View, bus: &Bus, before: Option<crate::Charge>) {
+    if before.is_some_and(|c| !c.power.charging && c.power.percent <= SLEEP_OFF_AT) {
+        return save_and_off(v, bus, "battery too low to sleep");
+    }
+    // 无线网卡不参与休眠：掌机醒来时偶尔卡死在恢复它的那一步（12-30 真机，qnet::radio）。断不开就不睡。
+    if let Some(radio) = v.radio.clone() {
+        if !radio(false) {
+            v.slept_at = Some(Instant::now());
+            return;
+        }
+        v.radio_off = true;
+        // 断开的这一会儿盖子又开了：不睡，不然开着盖黑屏。开盖的事由下一圈处理，网卡也在那时接回来。
+        if crate::LID_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+            eprintln!("[screen] lid opened before the suspend, staying awake");
+            return;
+        }
+    }
     auto_save(v);
+    // 设备一个一个睡、一个一个醒。内核默认几个设备同时恢复：rg34xxsp 上那样睡会整机重启，
+    // 一个一个的在真机上睡了 127 次没有重启（12-30）。慢不了多少，恢复一共约 1.2 秒。
+    if let Err(e) = std::fs::write("/sys/power/pm_async", "0") {
+        eprintln!("[screen] cannot turn off async suspend: {e}");
+    }
     eprintln!("[screen] lid closed, suspending");
+    let up = qcore::power_off_sleep::uptime();
+    let slept = up - *v.nap_since.get_or_insert(up);
+    let mut plan = nap(slept, qcore::power_off_sleep::after(), before);
+    if plan.power_off {
+        match qcore::power_off_sleep::arm("1") {
+            Ok(()) => eprintln!("[screen] the power goes off in this sleep, only the power key wakes it"),
+            Err(e) => {
+                eprintln!("[screen] cannot turn the power off in this sleep: {e}");
+                plan = nap(slept, None, before);
+            }
+        }
+    }
+    if before.is_some() {
+        wake_alarm(plan.alarm);
+    }
+    // 断了电开盖叫不醒：到这一步盖子已经开了就不睡。
+    if plan.power_off && crate::LID_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+        let _ = qcore::power_off_sleep::arm("0");
+        eprintln!("[screen] lid opened before the suspend, staying awake");
+        return;
+    }
     let t = std::time::SystemTime::now();
     match std::fs::write("/sys/power/state", "mem") {
-        Ok(()) => eprintln!("[screen] woke up after {:.0} s", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
-        Err(e) => eprintln!("[screen] suspend failed: {e}"),
+        Ok(()) => {
+            let secs = t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            eprintln!("[screen] woke up after {secs:.0} s");
+            if plan.power_off {
+                eprintln!("[screen] the last sleep was: {}", qcore::power_off_sleep::read("last_sleep"));
+            }
+            if let (Some(before), Some(after)) = (before, crate::charge()) {
+                eprintln!("[power] {}", crate::slept_line(before, after, secs));
+            }
+        }
+        Err(e) => {
+            eprintln!("[screen] suspend failed: {e}");
+            if plan.power_off {
+                let _ = qcore::power_off_sleep::arm("0");
+            }
+        }
+    }
+    if before.is_some() {
+        wake_alarm(None);
     }
     v.slept_at = Some(Instant::now());
+}
+
+/// 醒来、盖子开了：接上为休眠断开的无线网卡。盖子还合着（电源键按醒的）先不接，过几秒又要睡。
+pub(crate) fn radio_tick(v: &mut View) {
+    if v.radio_off && !v.lid_closed {
+        v.radio_off = false;
+        if let Some(radio) = v.radio.clone() {
+            radio(true);
+        }
+    }
 }
 
 /// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
@@ -1194,6 +1307,10 @@ pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, 
     } else {
         return;
     };
+    save_and_off(v, bus, why);
+}
+
+fn save_and_off(v: &mut View, bus: &Bus, why: &str) {
     eprintln!("[screen] {why}, saving and powering off");
     auto_save(v);
     v.sys = Sys::Off { reboot: false };
@@ -2968,6 +3085,8 @@ pub(crate) const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_
 pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty() || v.market.site.ask.is_some();
     let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
+    // 正在连 Wi‑Fi：人在等结果，可能正照着屏上的话去动手机。
+    let talking = talking || v.wifi.busy.is_some();
     let calm = !needs_you && !talking && v.sys == Sys::None;
     let idle = v.touched.elapsed();
     v.quiet_now = quiet_now;
@@ -3065,6 +3184,7 @@ pub(crate) fn set_lid(v: &mut View, closed: bool) {
     }
     v.lid_closed = closed;
     v.lid_at = closed.then(Instant::now);
+    v.nap_since = None;
     v.touched = Instant::now();
     eprintln!("[screen] lid {}", if closed { "closed" } else { "opened" });
 }
@@ -3085,11 +3205,11 @@ pub(crate) const IDLE_HOME: std::time::Duration = std::time::Duration::from_secs
 const IDLE_HOME_TYPING: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// 没人碰屏就回家（dragon 2026-10-30 定）：家是平时的样子，设置、页、卡流都是临时去的。
-/// 系统画面、守门人在问、要人的卡都不收。app 拦不住（和系统栏的回家一样，ADR 0009）。
+/// 系统画面、守门人在问、要人的卡、正在连 Wi‑Fi 都不收。app 拦不住（和系统栏的回家一样，ADR 0009）。
 pub(crate) fn idle_home(v: &mut View, bus: &Bus) {
     // 通用家（没有版面）时卡来了会切到卡流，那是系统切的，不算人走开。
     let away = v.tab == Tab::Settings || v.fore.is_some() || (v.tab == Tab::Stream && layout_has_content(v));
-    let wants_you = v.sys != Sys::None || !v.ask.is_empty() || v.ask_card.is_some() || v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
+    let wants_you = v.sys != Sys::None || v.wifi.busy.is_some() || !v.ask.is_empty() || v.ask_card.is_some() || v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
     // 产品不要这一条（读书的设备，人一屏要看几分钟）：`[screen] idle_home_secs = 0`。
     // 版面写了的照版面（产品定，`[screen.layout] idle_home_secs`，0 是不回）。
     let idle = match v.layout.as_ref().and_then(|l| l.idle_home_secs) {
@@ -4637,12 +4757,20 @@ fn join_wifi(v: &mut View, ssid: String, psk: String) {
 /// 页上写在连这个 Wi‑Fi。
 fn start_join(v: &mut View, ssid: &str) {
     v.wifi.busy = Some(joining(ssid));
+    wifi_top(v);
     // 正在扫的那一遍不要了：运行时停掉它（WifiReq::Join），结果也不收。
     v.wifi.scanning = false;
     v.wifi.note.clear();
     // 网卡马上离开原来那个网：勾和「网页登录」这就摘掉，不然点了没有用。
     (v.wifi.current, v.wifi.login, v.wifi.unsure) = (None, false, false);
     (v.wifi.ask, v.wifi.ask_later) = (None, false);
+}
+
+/// 回到 Wi‑Fi 页的第一页：正在做什么、没连上的原因都写在那里。一页只放得下两三行的屏上，人多半是在第二页点的「连接」。
+pub(crate) fn wifi_top(v: &mut View) {
+    if v.tab == Tab::Settings && v.page == Page::Wifi && v.entry.is_none() {
+        (v.list_scroll, v.focus) = (0, None);
+    }
 }
 
 /// 设置「Wi‑Fi」：正在做什么、连着哪个，下面是附近的网络，信号强的在前。点「连接」输口令；存着口令的直接连。
@@ -6899,6 +7027,14 @@ mod tests {
         ves.list_scroll = 2;
         cases.push(("pixel-en-wifi-failed", ves.clone()));
         ves.list_scroll = 0;
+        // iPhone 不放行：请人动手机的话、没连上的话都长，得放得下。字和 qdevice 的 wifi.rs 一样。
+        ves.wifi.note = "Not connected. On the iPhone, stay in Settings > Personal Hotspot and try again. Back on dragon.".into();
+        cases.push(("pixel-en-wifi-phone-failed", ves.clone()));
+        ves.wifi.busy = Some("On the iPhone, open Settings > Personal Hotspot and stay there. Still trying…".into());
+        cases.push(("pixel-en-wifi-phone", ves.clone()));
+        ves.wifi.busy = Some("Not connected. Going back to dragon…".into());
+        cases.push(("pixel-en-wifi-going-back", ves.clone()));
+        ves.wifi.busy = None;
         // app 页：一页两行，行右边是「开」「卸载」，底下「往下翻」。四样都得在屏里（11-19 真机上底下的按钮被切掉了）。
         ves.page = Page::Apps;
         ves.wifi = Default::default();
@@ -9118,6 +9254,36 @@ col = [
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "Hotel".into(), psk: String::new() }));
     }
 
+    /// 在第二页点「连接」：回到第一页，在连什么、没连上的原因都写在那里。等的时候又翻走了，话变了也回来；没在连时不动。
+    #[test]
+    fn joining_wifi_goes_back_to_the_first_page() {
+        let _theme = theme_lock();
+        let net = |ssid: &str| crate::WifiNet { ssid: ssid.into(), signal_dbm: -50, kind: WifiKind::Password };
+        let mut v = View { tab: Tab::Settings, page: Page::Wifi, list_scroll: 2, focus: Some(1), ..Default::default() };
+        v.wifi.nearby = ["A", "B", "Phone"].map(net).to_vec();
+        v.wifi.saved = vec!["Phone".into()];
+        act(&mut v, Act::WifiPick("Phone".into()), &Bus::new(), None);
+        assert_eq!((v.list_scroll, v.focus), (0, None), "存着口令的");
+        // 输口令的：键盘收起以后也在第一页。
+        v.wifi = crate::WifiView { nearby: v.wifi.nearby, ..Default::default() };
+        v.list_scroll = 2;
+        act(&mut v, Act::WifiPick("Phone".into()), &Bus::new(), None);
+        "abcd1234".chars().for_each(|c| act(&mut v, Act::Type(Key::Char(c)), &Bus::new(), None));
+        act(&mut v, Act::EntryDone, &Bus::new(), None);
+        assert!(v.entry.is_none() && v.wifi.busy.is_some());
+        assert_eq!(v.list_scroll, 0, "输完口令的");
+
+        let h = crate::WifiHandle { view: Arc::new(std::sync::Mutex::new(v)) };
+        let page = |to: usize| std::mem::replace(&mut h.view.lock().unwrap().list_scroll, to);
+        page(2);
+        h.update(|w| w.busy = Some("请人动手机".into()));
+        assert_eq!(page(2), 0, "话变了");
+        h.update(|w| (w.busy, w.note) = (None, "没连上".into()));
+        assert_eq!(page(2), 0, "报结果");
+        h.update(|w| w.nearby.clear());
+        assert_eq!(page(0), 2, "没在连：扫完了不动人翻到的那页");
+    }
+
     /// 再扫的时候，上次扫到的网络照样有「连接」，点了就连，不等扫完。连着的时候没有。
     #[test]
     fn listed_wifi_can_be_joined_while_scanning() {
@@ -10329,11 +10495,109 @@ col = [
         v.lid_sleep = true;
         assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER - std::time::Duration::from_millis(1)), "刚合上");
         assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER));
+        v.update.busy = Some("x".into());
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER), "正在升级不睡");
+        v.update.busy = None;
         v.slept_at = Some(shut + LID_SLEEP_AFTER);
         assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER + std::time::Duration::from_secs(1)), "刚醒");
         assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER * 2), "醒了盖子还合着：再睡");
         set_lid(&mut v, false);
         assert!(!lid_sleep_due(&v, t0 + std::time::Duration::from_secs(60)), "盖子开着");
+    }
+
+    /// 休眠以前断开无线网卡，盖子开了才接上；断不开就不睡，过 3 秒再试。
+    #[test]
+    fn lid_sleep_takes_the_radio_off_first() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = log.clone();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lid_sleep = true;
+        v.radio = Some(std::sync::Arc::new(move |on| {
+            l.lock().unwrap().push(on);
+            on
+        }));
+        set_lid(&mut v, true);
+        // 这里断不开（返回 false）：不往 /sys/power/state 写。
+        lid_sleep(&mut v, &Bus::default());
+        assert!(!v.radio_off && v.slept_at.is_some());
+        assert!(!lid_sleep_due(&v, v.slept_at.unwrap()), "不马上再试");
+        radio_tick(&mut v);
+        assert_eq!(*log.lock().unwrap(), [false], "没断开，不用接");
+        v.radio_off = true;
+        radio_tick(&mut v);
+        assert_eq!(*log.lock().unwrap(), [false], "盖子还合着，先不接");
+        set_lid(&mut v, false);
+        radio_tick(&mut v);
+        radio_tick(&mut v);
+        assert_eq!(*log.lock().unwrap(), [false, true], "开盖接上，只接一次");
+    }
+
+    /// 盖子合着、电量低：不睡，关机。在充电就照睡。隔多久看一次照电量定。
+    #[test]
+    fn a_low_battery_powers_off_instead_of_sleeping() {
+        let charge = |percent, charging| Some(crate::Charge { power: crate::Power { percent, charging }, millivolts: None });
+        let bus = Bus::default();
+        // 断不开网卡：走到睡那一步就停，不往 /sys/power/state 写。
+        let closed = || {
+            let mut v = View::default();
+            v.sys = Sys::None;
+            v.lid_sleep = true;
+            v.radio = Some(std::sync::Arc::new(|_| false));
+            set_lid(&mut v, true);
+            v
+        };
+        for (c, off) in [(charge(SLEEP_OFF_AT, false), true), (charge(SLEEP_OFF_AT + 1, false), false), (charge(5, true), false), (None, false)] {
+            let mut v = closed();
+            lid_sleep_with(&mut v, &bus, c);
+            assert_eq!(matches!(v.sys, Sys::Off { .. }), off);
+            assert!(!off || !lid_sleep_due(&v, Instant::now() + LID_SLEEP_AFTER * 2), "关机的路上不再睡");
+        }
+        assert_eq!([11, 20, 87].map(sleep_look_after), [1800, 7200, 14400]);
+        assert!((SLEEP_OFF_AT + 3..=100).all(|p| sleep_look_after(p) as f64 / 3600.0 * 5.0 <= (p - SLEEP_OFF_AT) as f64), "醒得比到 10% 早");
+    }
+
+    /// 先平常睡，睡满了改成断电睡。在充电、没开这个功能，就一直平常睡。
+    #[test]
+    fn a_long_nap_turns_the_power_off() {
+        let on = |percent, charging| Some(crate::Charge { power: crate::Power { percent, charging }, millivolts: None });
+        let plan = |power_off, alarm| Nap { power_off, alarm };
+        assert_eq!(nap(0.0, Some(1800), on(87, false)), plan(false, Some(1800)), "闹钟定在改的时候");
+        assert_eq!(nap(600.5, Some(1800), on(87, false)), plan(false, Some(1200)), "中间醒过，接着算");
+        assert_eq!(nap(1799.0, Some(1800), on(87, false)), plan(true, Some(14400)));
+        assert_eq!(nap(9999.0, Some(1800), on(87, true)), plan(false, Some(14400)), "在充电");
+        assert_eq!(nap(9999.0, None, on(20, false)), plan(false, Some(7200)), "没开");
+        assert_eq!(nap(9999.0, Some(1800), None), plan(false, None), "没有电池");
+        assert_eq!(nap(0.0, Some(7200), on(12, false)), plan(false, Some(1800)), "电量低，先醒来看电量");
+        let mut v = View::default();
+        set_lid(&mut v, true);
+        v.nap_since = Some(5.0);
+        set_lid(&mut v, false);
+        assert_eq!(v.nap_since, None, "开过盖，重新算");
+    }
+
+    /// 断开网卡的时候盖子又开了：不睡，开盖以后接回网卡。
+    #[test]
+    fn lid_opened_while_the_radio_goes_off_stays_awake() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = log.clone();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lid_sleep = true;
+        v.radio = Some(std::sync::Arc::new(move |on| {
+            l.lock().unwrap().push(on);
+            if !on {
+                crate::lid(false);
+            }
+            true
+        }));
+        set_lid(&mut v, true);
+        lid_sleep(&mut v, &Bus::default());
+        assert!(v.radio_off && v.slept_at.is_none(), "没去睡");
+        let closed = crate::LID.lock().unwrap().take().unwrap();
+        set_lid(&mut v, closed);
+        radio_tick(&mut v);
+        assert_eq!(*log.lock().unwrap(), [false, true]);
     }
 
     /// 产品关了屏上的开关（docs/adr/0084 第 2、3 条）：关着时系统页上没有这一行，点也不问；
@@ -10665,6 +10929,19 @@ col = [
         idle_home(&mut v, &bus);
         assert_eq!(v.tab, Tab::Settings);
         v.sys = Sys::None;
+        // 正在连 Wi‑Fi：不回。连完了从那时起数，人看得到结果（12-29：iPhone 不放行要等一分钟，原来刚要报屏就回家了）。
+        v.page = Page::Wifi;
+        let h = crate::WifiHandle { view: Arc::new(std::sync::Mutex::new(v)) };
+        h.update(|w| w.busy = Some("在连".into()));
+        idle_home(&mut h.view.lock().unwrap(), &bus);
+        assert_eq!(h.view.lock().unwrap().tab, Tab::Settings, "正在连不回家");
+        h.update(|w| w.busy = None);
+        idle_home(&mut h.view.lock().unwrap(), &bus);
+        assert_eq!(h.view.lock().unwrap().tab, Tab::Settings, "刚报了结果不回家");
+        v = std::mem::replace(&mut *h.view.lock().unwrap(), full_home());
+        v.touched = ago(181);
+        idle_home(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Home, "没人碰，过一会儿照样回");
         // app 的页上有正在做的任务表：不回。做完了才回。
         v.tab = Tab::Home;
         v.fore = Some(("family".into(), "today".into()));

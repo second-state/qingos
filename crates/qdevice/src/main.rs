@@ -829,6 +829,17 @@ async fn main() -> Result<()> {
             bright: cfg.screen.bright,
             // 开机固件要带休眠（mem_sleep 里有 deep）。升级上来、固件还是老的机器先不睡，照旧合久了关机。
             lid_sleep: cfg.screen.lid_sleep && std::fs::read_to_string("/sys/power/mem_sleep").is_ok_and(|s| s.contains("deep")),
+            #[cfg(target_os = "linux")]
+            radio: Some(Arc::new(|on| {
+                if on {
+                    qnet::radio::on();
+                    true
+                } else {
+                    qnet::radio::off()
+                }
+            })),
+            #[cfg(not(target_os = "linux"))]
+            radio: None,
             uninstall: {
                 let apps = apps.clone();
                 Arc::new(move |name: &str| {
@@ -1801,10 +1812,17 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
             let going_back = |why: &str, old: &str| {
                 println!("[wifi] cannot connect to \"{ssid}\": {why}. Going back to \"{old}\"");
                 let en = h.en();
-                let failed = wifi::failed(&ssid, why, en);
-                h.update(|w| w.busy = Some(if en { format!("{failed} Going back to {old}…") } else { format!("{failed}正在连回 {old}…") }));
+                // 原因等连回来再说（下面的红字）：两句一起写，掌机的小屏放不下。
+                h.update(|w| w.busy = Some(if en { format!("Not connected. Going back to {old}…") } else { format!("没连上，正在连回 {old}…") }));
             };
-            match wifi::join(net, store, &ssid, &psk, going_back).await {
+            let ask_phone: qnet::AskPhone = {
+                let h = h.clone();
+                Arc::new(move || {
+                    let en = h.en();
+                    h.update(|w| w.busy = Some(wifi::ask_phone(en).into()));
+                })
+            };
+            match wifi::join(net, store, &ssid, &psk, Some(ask_phone), going_back).await {
                 wifi::Joined::Ok { info, saved } => {
                     println!("[net] online: {info}");
                     let ip = info.ip.to_string();

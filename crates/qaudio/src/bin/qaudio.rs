@@ -901,7 +901,7 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
                 );
                 return Ok(p);
             }
-            Err(e) => why.push(format!("{rate}×{ch}: {e}")),
+            Err(e) => why.push(format!("{rate}×{ch}: {e:#}")),
         }
     }
     anyhow::bail!("the sound card has no usable parameters: {}", why.join("; "))
@@ -1130,6 +1130,8 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
     std::thread::spawn(move || {
         // 上一次是没声音自己关的：再开时不再打一遍控件。
         let mut rested = false;
+        // 整机睡醒后要重开：到这个时候为止，开不上、写不进去都很快再试，不等 `RETRY`。
+        let mut hurry: Option<Instant> = None;
         let mut watch = Watch::new("speaker", Instant::now() + BOOT_GRACE);
         let mut queue: std::collections::VecDeque<(Vec<f32>, u32, u64)> =
             std::collections::VecDeque::new();
@@ -1171,7 +1173,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                                 }
                             }
                         }
-                        std::thread::sleep(RETRY);
+                        std::thread::sleep(retry_wait(hurry, now));
                     }
                 }
             };
@@ -1243,7 +1245,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                         }
                     };
                     if let Err(e) = written {
-                        emit(json!({ "event": "error", "what": format!("cannot write to the speaker: {e:#}. Opening it again in 2 s") }));
+                        emit(json!({ "event": "error", "what": write_failed("cannot write to the speaker", &e, &mut hurry) }));
                         break 'play;
                     }
                     continue;
@@ -1291,7 +1293,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                         far.push(&at16[a..b].iter().map(|s| s * g).collect::<Vec<_>>());
                     }
                     if let Err(e) = pcm.write(&buf) {
-                        emit(json!({ "event": "error", "what": format!("playback failed: {e:#}. Opening it again in 2 s") }));
+                        emit(json!({ "event": "error", "what": write_failed("playback failed", &e, &mut hurry) }));
                         broken = true;
                         break;
                     }
@@ -1321,11 +1323,31 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                 }
                 continue;
             }
-            watch.lost(Instant::now());
-            std::thread::sleep(RETRY);
+            let now = Instant::now();
+            watch.lost(now);
+            std::thread::sleep(retry_wait(hurry, now));
         }
     });
     Speaker::Alsa { tx, sent: AtomicU64::new(0), cut, busy, followed, gain }
+}
+
+/// 整机睡醒后这么久里，放音的重开都很快再试。
+const WAKE_HURRY: Duration = Duration::from_secs(3);
+const WAKE_RETRY: Duration = Duration::from_millis(50);
+
+/// 开不上、写不进去以后等多久再开。
+fn retry_wait(hurry: Option<Instant>, now: Instant) -> Duration {
+    if hurry.is_some_and(|t| now < t) { WAKE_RETRY } else { RETRY }
+}
+
+/// 写不进去时说的话。整机睡过一次的，从现在起赶着重开。
+fn write_failed(what: &str, e: &anyhow::Error, hurry: &mut Option<Instant>) -> String {
+    let now = Instant::now();
+    if alsa::slept(e) {
+        *hurry = Some(now + WAKE_HURRY);
+        return format!("{what} after a suspend: {e:#}. Opening it again now");
+    }
+    format!("{what}: {e:#}. Opening it again in {} ms", retry_wait(*hurry, now).as_millis())
 }
 
 /// 录音落成文件，路径给运行时。
@@ -1416,6 +1438,19 @@ mod tests {
         let frame = vec![0u8; GAME_MAX * 2 + 200];
         game_in(&g, &frame);
         assert_eq!(super::lock(&g).len(), GAME_MAX);
+    }
+
+    /// 整机睡醒：马上重开，三秒里都快试；别的错照旧等两秒。
+    #[test]
+    fn the_speaker_opens_again_right_after_a_suspend() {
+        let e = |n| anyhow::Error::new(std::io::Error::from_raw_os_error(n)).context("ALSA write");
+        let mut hurry = None;
+        assert!(super::write_failed("x", &e(libc::ENODEV), &mut hurry).ends_with("in 2000 ms"));
+        assert_eq!(hurry, None);
+        assert!(super::write_failed("x", &e(86), &mut hurry).ends_with("again now"));
+        let end = hurry.unwrap();
+        assert_eq!(super::retry_wait(hurry, end - Duration::from_millis(1)), super::WAKE_RETRY);
+        assert_eq!(super::retry_wait(hurry, end), super::RETRY);
     }
 
     /// 等 USB 声卡：没有只说一次，开上说一次；断了再等，又只说一次。

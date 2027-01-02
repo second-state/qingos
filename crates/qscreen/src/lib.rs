@@ -337,6 +337,31 @@ fn power_line(p: Power, millivolts: Option<u32>, screen_off: bool, lid_closed: b
     )
 }
 
+/// 睡以前、睡醒后各看一次的电量和电压。
+#[derive(Clone, Copy)]
+pub(crate) struct Charge {
+    pub(crate) power: Power,
+    pub(crate) millivolts: Option<u32>,
+}
+
+/// 没有电池是 None。
+pub(crate) fn charge() -> Option<Charge> {
+    power().map(|power| Charge { power, millivolts: battery_millivolts() })
+}
+
+/// 睡一觉用了多少电，写进日志：量休眠时的耗电只能靠它。睡得短、插过电的不算每小时多少。
+pub(crate) fn slept_line(before: Charge, after: Charge, secs: f64) -> String {
+    let one = |c: Charge| format!("{}%{}", c.power.percent, c.millivolts.map(|m| format!(" {m} mV")).unwrap_or_default());
+    let rate = if before.power.charging || after.power.charging {
+        ", charging".to_string()
+    } else if secs >= 3600.0 {
+        format!(", {:.1}% an hour", (before.power.percent as f64 - after.power.percent as f64) * 3600.0 / secs)
+    } else {
+        String::new()
+    };
+    format!("slept {secs:.0} s, battery {} to {}{rate}", one(before), one(after))
+}
+
 /// 电池的电压（毫伏）。读不到是 None。
 fn battery_millivolts() -> Option<u32> {
     std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().find_map(|e| {
@@ -417,8 +442,12 @@ const DARK_LOOK: u64 = 150;
 /// 替合盖传感器报一下（控制台 /api/lid）：画屏的线程下一圈取走。QEMU 里没有合盖开关，验收用它。
 static LID: Mutex<Option<bool>> = Mutex::new(None);
 
+/// 盖子的开关最后报的是「打开」。读输入的线程直接写，不经过 View 的锁：去睡的那一圈拿着锁，也要知道盖子又开了。
+pub(crate) static LID_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 当作合上（true）或打开（false）了盖子。开发者模式下控制台用它。
 pub fn lid(closed: bool) -> bool {
+    LID_OPEN.store(!closed, std::sync::atomic::Ordering::SeqCst);
     *LID.lock().unwrap() = Some(closed);
     true
 }
@@ -496,6 +525,8 @@ pub struct Ready {
     pub bright: u32,
     /// 合上盖子就休眠（`[screen] lid_sleep`）。
     pub lid_sleep: bool,
+    /// 休眠以前断开无线网卡（`false`，返回能不能去睡）、醒来接上（`true`）。None 是不管。
+    pub radio: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
@@ -887,8 +918,18 @@ pub struct WifiHandle {
 }
 
 impl WifiHandle {
+    /// 改 Wi‑Fi 页上的字。连完了（`busy` 没了）从现在起重新数没人碰屏多久：连要一分钟的话，不能刚报结果屏就回家。
     pub fn update(&self, f: impl FnOnce(&mut WifiView)) {
-        f(&mut self.view.lock().unwrap().wifi);
+        let mut v = self.view.lock().unwrap();
+        let busy = v.wifi.busy.clone();
+        f(&mut v.wifi);
+        if busy.is_some() && v.wifi.busy.is_none() {
+            v.touched = Instant::now();
+        }
+        // 正在做的事变了、有结果了：人可能翻到了后面，回第一页给人看。
+        if busy.is_some() && v.wifi.busy != busy {
+            view::wifi_top(&mut v);
+        }
     }
 
     /// 联上网了：摘掉「没有网络」，控制台换成新地址。
@@ -950,6 +991,7 @@ impl Default for Ready {
             net_rest: None,
             bright: 100,
             lid_sleep: false,
+            radio: None,
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
@@ -1123,8 +1165,14 @@ pub(crate) struct View {
     pub lid_at: Option<Instant>,
     /// 合上盖子就休眠（`[screen] lid_sleep`）。
     pub lid_sleep: bool,
+    /// 休眠以前断开无线网卡（`false`，返回能不能去睡）、醒来接上（`true`）。None 是不管。
+    pub radio: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
     /// 上一次试着休眠是什么时候：醒了以后隔一会儿才再睡，等开盖的事件到。
     pub slept_at: Option<Instant>,
+    /// 这次合盖从什么时候开始睡（开机到那时多少秒，睡着的也算）。开盖就清掉。
+    pub nap_since: Option<f64>,
+    /// 无线网卡为休眠断开着：盖子打开才接上。
+    pub radio_off: bool,
     /// 菜单层换到了存档、读档那一页。
     pub slots: Option<view::SaveMode>,
     /// 菜单层上的一句话：存好了、读不了。
@@ -1350,7 +1398,10 @@ impl Default for View {
             lid_closed: false,
             lid_at: None,
             lid_sleep: false,
+            radio: None,
             slept_at: None,
+            nap_since: None,
+            radio_off: false,
             slots: None,
             menu_note: String::new(),
             lang: "zh".into(),
@@ -1503,6 +1554,7 @@ impl Face {
         v.off_after = r.off_after.filter(|_| !v.epaper);
         v.net_rest = r.net_rest;
         v.lid_sleep = r.lid_sleep;
+        v.radio = r.radio;
         if let Some((c, set)) = r.console {
             v.console = Some(c);
             v.console_set = set;
@@ -2065,8 +2117,9 @@ impl Face {
                             }
                             view::net_rest_tick(&mut v, Instant::now());
                             if view::lid_sleep_due(&v, Instant::now()) {
-                                view::lid_sleep(&mut v);
+                                view::lid_sleep(&mut v, &bus3);
                             }
+                            view::radio_tick(&mut v);
                             // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。
                             view::market::sync_nearby(&mut v);
                             // 「网站」那一栏开着才开蓝牙、广播（ADR 0081）。
@@ -3004,6 +3057,10 @@ mod queue_tests {
         let p = Power { percent: 69, charging: false };
         assert_eq!(power_line(p, Some(3712), true, false, false, "0.10 0.12 0.09"), "battery 69% 3712 mV, discharging, screen off, lid open, Wi‑Fi not resting, load 0.10 0.12 0.09");
         assert_eq!(power_line(Power { charging: true, ..p }, None, false, true, true, "-"), "battery 69%, charging, screen off, lid closed, Wi‑Fi rests, load -");
+        let c = |percent, mv, charging| Charge { power: Power { percent, charging }, millivolts: Some(mv) };
+        assert_eq!(slept_line(c(87, 4010, false), c(47, 3700, false), 33865.0), "slept 33865 s, battery 87% 4010 mV to 47% 3700 mV, 4.3% an hour");
+        assert_eq!(slept_line(c(87, 4010, false), c(86, 4000, false), 20.0), "slept 20 s, battery 87% 4010 mV to 86% 4000 mV", "太短，不算");
+        assert!(slept_line(c(47, 3700, false), c(60, 3900, true), 7200.0).ends_with(", charging"));
     }
 
     fn shown(c: Card) -> Shown {

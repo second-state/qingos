@@ -139,6 +139,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 代码注释里的「ADR 0053 第 N 条」指的不是这个仓库的 0053。
 
 **QingOS 的版本**（ADR 0089，12-23）：给产品固定用的标签 `vX.Y.Z`，清单和验过什么在 docs/RELEASES.md。有产品要发布才打标签。
+`v0.3.2` 到 `v0.3.9` 打在 VibePlay 的分支上，01-02 合回了 main。下一版从 main 打。
 产品在 `product/qingos.toml` 里写版本和提交号，发布脚本核对。每个产品仓库都有发布脚本。vibemochi 和 drrobotics 的一开头就停：还出不了板子的镜像。
 
 **家里网络上的安全**（ADR 0080，12-13）：控制台能在设置 → 系统里关，机型写 `[console] default_on = false` 开机就关着。口令六位，按来源的地址锁，不进日志（只印在串口上）。

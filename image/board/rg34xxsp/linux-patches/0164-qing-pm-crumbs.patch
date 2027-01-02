@@ -1,0 +1,172 @@
+QingOS: write the step and the device of a suspend or resume into RTC registers.
+
+The watchdog resets the RG34XXSP after a resume and the kernel log is lost.
+For finding the cause only: to be removed when it is found.
+--- a/drivers/soc/sunxi/Makefile
++++ b/drivers/soc/sunxi/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_SUNXI_MBUS) +=	sunxi_mbus.o
+ obj-$(CONFIG_SUNXI_SRAM) +=	sunxi_sram.o
++obj-y +=	qing_pm_crumbs.o
+--- /dev/null
++++ b/drivers/soc/sunxi/qing_pm_crumbs.c
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * QingOS: say where a system suspend or resume stopped, also after a reset.
++ *
++ * The kernel log does not survive the watchdog reset. The general purpose
++ * registers of the H616/H700 RTC do. This hooks the PM tracepoints and writes
++ * the step and the device that is being handled into registers which the SRAM
++ * suspend code (h700-suspend-stub) uses only for its own failures. That code
++ * clears them when it starts, so what is there after a reset is from the
++ * resume path (or from the suspend path if the firmware was never entered).
++ *
++ * Read by crates/qinit/src/sleeplog.rs at the next boot. Keep both in step.
++ *
++ *  0x120..0x12c  name of the step or the device, 16 bytes, the last 16 of it
++ *  0x134         0x51000000 | running << 16 | step << 8 | device phase
++ *  0x130, 0x138  LR and PC of an oops, as offsets from _stext
++ */
++
++#include <linux/io.h>
++#include <linux/kdebug.h>
++#include <linux/kernel.h>
++#include <linux/of.h>
++#include <linux/panic_notifier.h>
++#include <linux/ptrace.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <asm/sections.h>
++#include <trace/events/power.h>
++
++#define RTC_BASE	0x07000000
++#define CRUMB_NAME	0x120
++#define CRUMB_LR	0x130
++#define CRUMB_WHERE	0x134
++#define CRUMB_PC	0x138
++#define CRUMB_MAGIC	0x51000000
++
++static void __iomem *crumb_regs;
++static DEFINE_RAW_SPINLOCK(crumb_lock);
++static u8 crumb_step;
++
++/* The order is the number in the register: keep it as in sleeplog.rs. */
++static const char * const crumb_steps[] = {
++	"?", "suspend_enter", "sync_filesystems", "freeze_processes",
++	"dpm_prepare", "dpm_suspend", "dpm_suspend_late", "dpm_suspend_noirq",
++	"CPU_OFF", "syscore_suspend", "machine_suspend", "syscore_resume",
++	"CPU_ON", "dpm_resume_noirq", "dpm_resume_early", "dpm_resume",
++	"dpm_complete", "console_resume_all", "thaw_processes",
++};
++
++static void crumb_write(const char *name, bool running, u8 phase)
++{
++	char buf[16] = { };
++	size_t len = strlen(name);
++	unsigned long flags;
++	u32 word;
++	int i;
++
++	if (len > sizeof(buf))
++		name += len - sizeof(buf);
++	memcpy(buf, name, min(len, sizeof(buf)));
++
++	raw_spin_lock_irqsave(&crumb_lock, flags);
++	for (i = 0; i < 4; i++) {
++		memcpy(&word, buf + 4 * i, 4);
++		writel(word, crumb_regs + CRUMB_NAME + 4 * i);
++	}
++	writel(CRUMB_MAGIC | running << 16 | crumb_step << 8 | phase,
++	       crumb_regs + CRUMB_WHERE);
++	/* Read back: the write must be in the RTC before the next step. */
++	readl(crumb_regs + CRUMB_WHERE);
++	raw_spin_unlock_irqrestore(&crumb_lock, flags);
++}
++
++static void crumb_suspend_resume(void *data, const char *action, int val, bool start)
++{
++	int i = match_string(crumb_steps, ARRAY_SIZE(crumb_steps), action);
++
++	crumb_step = i < 0 ? 0 : i;
++	/* A new suspend: an oops of an earlier one must not be taken for one of this. */
++	if (start && !strcmp(action, "suspend_enter")) {
++		writel(0, crumb_regs + CRUMB_LR);
++		writel(0, crumb_regs + CRUMB_PC);
++	}
++	crumb_write(action, start, 0);
++}
++
++/* Who has the callback: bus, driver, class, type, power domain. The step already says the phase. */
++static u8 crumb_owner(const char *info)
++{
++	static const char * const phases[] = { "noirq ", "early ", "late ", "completing ", "legacy " };
++	int i;
++
++	if (!info)
++		return '?';
++	for (i = 0; i < ARRAY_SIZE(phases); i++)
++		info += str_has_prefix(info, phases[i]);
++	return *info ?: '?';
++}
++
++static void crumb_device_start(void *data, struct device *dev, const char *pm_ops, int event)
++{
++	crumb_write(dev_name(dev), true, crumb_owner(pm_ops));
++}
++
++static void crumb_device_end(void *data, struct device *dev, int error)
++{
++	crumb_write(dev_name(dev), false, error ? 'E' : 'k');
++}
++
++/* Only the first oops, and only when a suspend was started since power-on. */
++static bool crumb_wanted(void)
++{
++	return (readl(crumb_regs + CRUMB_WHERE) & 0xff000000) == CRUMB_MAGIC &&
++	       !readl(crumb_regs + CRUMB_PC);
++}
++
++static int crumb_die(struct notifier_block *nb, unsigned long val, void *data)
++{
++	struct die_args *args = data;
++
++	if (val == DIE_OOPS && args && args->regs && crumb_wanted()) {
++		writel(lower_32_bits(args->regs->regs[30] - (unsigned long)_stext),
++		       crumb_regs + CRUMB_LR);
++		writel(lower_32_bits(instruction_pointer(args->regs) - (unsigned long)_stext),
++		       crumb_regs + CRUMB_PC);
++		readl(crumb_regs + CRUMB_PC);
++	}
++	return NOTIFY_DONE;
++}
++
++static int crumb_panic(struct notifier_block *nb, unsigned long val, void *data)
++{
++	if (crumb_wanted()) {
++		writel(0xffffffff, crumb_regs + CRUMB_PC);
++		readl(crumb_regs + CRUMB_PC);
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block crumb_die_nb = { .notifier_call = crumb_die };
++static struct notifier_block crumb_panic_nb = { .notifier_call = crumb_panic };
++
++static int __init crumbs_init(void)
++{
++	if (!of_machine_is_compatible("allwinner,sun50i-h700"))
++		return 0;
++	crumb_regs = ioremap(RTC_BASE, 0x400);
++	if (!crumb_regs)
++		return -ENOMEM;
++	register_trace_suspend_resume(crumb_suspend_resume, NULL);
++	register_trace_device_pm_callback_start(crumb_device_start, NULL);
++	register_trace_device_pm_callback_end(crumb_device_end, NULL);
++	register_die_notifier(&crumb_die_nb);
++	atomic_notifier_chain_register(&panic_notifier_list, &crumb_panic_nb);
++	return 0;
++}
++/* After user space has read what the last boot left there: nothing is written before a suspend. */
++late_initcall(crumbs_init);

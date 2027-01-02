@@ -249,7 +249,65 @@ fn slot_firmware(esp: &Path, slot: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// 开机以后跑一次：这个槽带着固件、和卡上的不一样，就换。
+/// 卡已经是两份的布局：换的时候哪一步断电都起得来。
+fn has_two_copies(d: &mut dyn Disk) -> Result<bool> {
+    Ok(spl_at(d, SPL_A)? != Spl::Old && spl_at(d, SPL_B)? != Spl::Old)
+}
+
+/// 一次只有一个在写。里面是：这次开机装过升级，卡上的固件归新槽了。
+static FOR_NEW_SLOT: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+/// 把槽里的固件 `file` 写到卡上。`installing`：刚装好的新槽，只写两份布局的卡。
+fn write_from(esp: &Path, file: &Path, installing: bool) -> Result<Option<String>> {
+    let mut new_slot = FOR_NEW_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    if *new_slot && !installing {
+        // 装升级时写过新槽的，不拿正在跑的这个槽的旧固件盖回去。
+        return Ok(None);
+    }
+    let fw = std::fs::read(file).with_context(|| format!("读不了 {}", file.display()))?;
+    split(&fw)?;
+    let dev = disk_of(esp).context("找不到启动分区在哪块盘上")?;
+    let mut disk = std::fs::OpenOptions::new().read(true).write(true).open(&dev).with_context(|| format!("打不开 {}", dev.display()))?;
+    if installing {
+        if !has_two_copies(&mut disk)? {
+            bail!("老的卡只有一份固件，等新槽起来以后再搬");
+        }
+        *new_slot = true;
+    }
+    // 从动手写起就算换过：写到一半失败的也算。
+    written_or_back(|| update(&mut disk, &fw))
+}
+
+/// 换固件，同时记着这次开机换过没有（换过的，重启以前不断电睡）。一样、没写的，记号照旧。
+fn written_or_back(update: impl FnOnce() -> Result<Option<String>>) -> Result<Option<String>> {
+    let before = qcore::power_off_sleep::firmware_written(true);
+    let done = update()?;
+    match done {
+        Some(_) => qcore::power_off_sleep::forget_failures(),
+        None => {
+            qcore::power_off_sleep::firmware_written(before);
+        }
+    }
+    Ok(done)
+}
+
+/// 升级写好了新槽 `slot`：马上换成它带的固件，重启一次就全是新的（ADR 0093）。
+/// 换不了不算升级失败：新槽起来、站稳以后 [`settle`] 再换。新槽没站住、退回来了，[`settle`] 换回旧槽的。
+pub async fn install(esp: &Path, slot: &str) {
+    let Some(file) = slot_firmware(esp, slot) else { return };
+    if !power_ok() {
+        return println!("[bootfw] the battery is low: the boot firmware of slot {slot} waits until after the restart");
+    }
+    let esp = esp.to_path_buf();
+    match tokio::task::spawn_blocking(move || write_from(&esp, &file, true)).await {
+        Ok(Ok(None)) => println!("[bootfw] the boot firmware is the same as the one in new slot {slot}"),
+        Ok(Ok(Some(what))) => println!("[bootfw] wrote the boot firmware from new slot {slot}: {what}. The next boot uses it"),
+        Ok(Err(e)) => eprintln!("[bootfw] did not write the boot firmware of new slot {slot}, it waits until after the restart: {e:#}"),
+        Err(e) => eprintln!("[bootfw] did not write the boot firmware of new slot {slot}: {e}"),
+    }
+}
+
+/// 开机以后跑一次：这个槽带着固件、和卡上的不一样，就换。平常装升级时已经换好了（[`install`]），这里补没换成的。
 /// 等槽站稳了才换（新装的槽还在证明自己时不动：它退回去，固件也不该是它的）；电不够就等。
 pub async fn settle() {
     let Some((esp, crate::ota::BootKind::UBoot)) = crate::ota::boot_place() else { return };
@@ -261,16 +319,9 @@ pub async fn settle() {
         if !proving && power_ok() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }
-    let done = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
-        let fw = std::fs::read(&file).with_context(|| format!("读不了 {}", file.display()))?;
-        split(&fw)?;
-        let dev = disk_of(&esp).context("找不到启动分区在哪块盘上")?;
-        let mut disk = std::fs::OpenOptions::new().read(true).write(true).open(&dev).with_context(|| format!("打不开 {}", dev.display()))?;
-        update(&mut disk, &fw)
-    })
-    .await;
+    let done = tokio::task::spawn_blocking(move || write_from(&esp, &file, false)).await;
     match done {
         Ok(Ok(None)) => println!("[bootfw] the boot firmware is the same as the one in slot {slot}"),
         Ok(Ok(Some(what))) => println!("[bootfw] wrote the boot firmware from slot {slot}: {what}. The next boot uses it"),
@@ -395,6 +446,35 @@ mod tests {
         // 两份都是新的：弄坏 A 也从 B 起得来。
         card.bytes[SPL_A as usize..SPL_A as usize + 512].fill(0);
         assert_eq!(boots(&card.bytes, &[&old, &v1, &v2]), Some(2));
+    }
+
+    /// 一次开机里装两个升级：第二个的固件和第一个一样，没写，也还要重启以后才能断电睡。
+    #[test]
+    fn a_second_install_keeps_the_mark_of_the_first() {
+        let mark = || {
+            let now = qcore::power_off_sleep::firmware_written(true);
+            qcore::power_off_sleep::firmware_written(now);
+            now
+        };
+        written_or_back(|| Ok(None)).unwrap();
+        assert!(!mark(), "一样，没写");
+        written_or_back(|| Ok(Some("两份都换了".into()))).unwrap();
+        assert!(mark());
+        written_or_back(|| Ok(None)).unwrap();
+        assert!(mark(), "第二个没写，第一个写过");
+    }
+
+    /// 装升级时只碰两份布局的卡：老的卡搬过去有一下断电会起不来。
+    #[test]
+    fn an_install_leaves_an_old_card_alone() {
+        let old = firmware(1, 40960, 630_000, false);
+        let mut card = Card { bytes: old_card(&old), writes: 0, stop_at: None };
+        assert!(!has_two_copies(&mut card).unwrap());
+        update(&mut card, &firmware(2, 40960, 640_000, true)).unwrap();
+        assert!(has_two_copies(&mut card).unwrap());
+        // 换到一半断过电：坏的那份接着换就好。
+        card.bytes[SPL_A as usize..SPL_A as usize + 512].fill(0);
+        assert!(has_two_copies(&mut card).unwrap());
     }
 
     #[test]

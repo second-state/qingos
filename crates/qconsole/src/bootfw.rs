@@ -275,11 +275,18 @@ fn write_from(esp: &Path, file: &Path, installing: bool) -> Result<Option<String
         *new_slot = true;
     }
     // 从动手写起就算换过：写到一半失败的也算。
-    qcore::power_off_sleep::firmware_written(true);
-    let done = update(&mut disk, &fw)?;
+    written_or_back(|| update(&mut disk, &fw))
+}
+
+/// 换固件，同时记着这次开机换过没有（换过的，重启以前不断电睡）。一样、没写的，记号照旧。
+fn written_or_back(update: impl FnOnce() -> Result<Option<String>>) -> Result<Option<String>> {
+    let before = qcore::power_off_sleep::firmware_written(true);
+    let done = update()?;
     match done {
         Some(_) => qcore::power_off_sleep::forget_failures(),
-        None => qcore::power_off_sleep::firmware_written(false),
+        None => {
+            qcore::power_off_sleep::firmware_written(before);
+        }
     }
     Ok(done)
 }
@@ -439,6 +446,22 @@ mod tests {
         // 两份都是新的：弄坏 A 也从 B 起得来。
         card.bytes[SPL_A as usize..SPL_A as usize + 512].fill(0);
         assert_eq!(boots(&card.bytes, &[&old, &v1, &v2]), Some(2));
+    }
+
+    /// 一次开机里装两个升级：第二个的固件和第一个一样，没写，也还要重启以后才能断电睡。
+    #[test]
+    fn a_second_install_keeps_the_mark_of_the_first() {
+        let mark = || {
+            let now = qcore::power_off_sleep::firmware_written(true);
+            qcore::power_off_sleep::firmware_written(now);
+            now
+        };
+        written_or_back(|| Ok(None)).unwrap();
+        assert!(!mark(), "一样，没写");
+        written_or_back(|| Ok(Some("两份都换了".into()))).unwrap();
+        assert!(mark());
+        written_or_back(|| Ok(None)).unwrap();
+        assert!(mark(), "第二个没写，第一个写过");
     }
 
     /// 装升级时只碰两份布局的卡：老的卡搬过去有一下断电会起不来。

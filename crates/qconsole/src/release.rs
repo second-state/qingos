@@ -261,7 +261,11 @@ pub async fn fetch(base: &str, me: &Ident) -> Result<Manifest> {
     Ok(m)
 }
 
+/// 更新服务器连不上几次，才改用别的网站证明（ADR 0093）。一分钟一次。
+const UNREACHABLE: u32 = 3;
+
 /// 新装的槽（ADR 0069）：一分钟取一次发布清单，取到为止。取到了 qinit 才记启动成功。
+/// 有的地方连不上更新服务器，别的网站都能上（ADR 0093）：服务器三次没回答，HTTPS 又能用，也算证明了。
 /// 不靠屏上的自动查：没有屏的机型也要证明，而且那个查不到要等一天。不是新装的槽什么都不做。
 pub async fn prove_new_slot(u: qcore::config::UpdateCfg, store: std::sync::Arc<qcore::Store>) {
     let slot = crate::ota::current_slot();
@@ -270,10 +274,20 @@ pub async fn prove_new_slot(u: qcore::config::UpdateCfg, store: std::sync::Arc<q
     }
     let Some(me) = Ident::current(&u, &store, qcore::dev_mode()) else { return };
     println!("[ota] new slot {slot}: the update counts as good after it gets the release manifest");
+    let mut unreachable = 0;
     loop {
         match fetch(&u.url, &me).await {
             Ok(m) => return println!("[ota] new slot {slot} got the release manifest (latest {})", m.version),
-            Err(e) => println!("[ota] new slot {slot} does not have the release manifest yet: {e:#}"),
+            Err(e) => {
+                println!("[ota] new slot {slot} does not have the release manifest yet: {e:#}");
+                unreachable = if qnet::no_answer(&e) { unreachable + 1 } else { 0 };
+                if unreachable >= UNREACHABLE && qnet::portal::https_works().await {
+                    match std::fs::write(qbootenv::probation::REACHED, b"https") {
+                        Ok(()) => return println!("[ota] new slot {slot}: the update server does not answer on this network, but HTTPS works. The update counts as good"),
+                        Err(e) => println!("[ota] cannot write {}: {e}", qbootenv::probation::REACHED),
+                    }
+                }
+            }
         }
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
@@ -305,6 +319,31 @@ pub async fn install(base: &str, m: &Manifest, bus: &qcore::Bus) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 连不上才改用别的网站证明；服务器答了错的，说明不了网络不通。
+    #[tokio::test]
+    async fn only_a_silent_server_counts_as_unreachable() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            // 第一个连接回 404，后面的不回答就断开。
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 1024]).await;
+            s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            drop(s);
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let _ = s.read(&mut [0u8; 1024]).await;
+            }
+        });
+        assert!(!qnet::no_answer(&fetch(&url, &me()).await.unwrap_err()), "404");
+        assert!(qnet::no_answer(&fetch(&url, &me()).await.unwrap_err()), "没回答就断开");
+        server.abort();
+        let _ = server.await;
+        assert!(qnet::no_answer(&fetch(&url, &me()).await.unwrap_err()), "没人听");
+        assert!(!qnet::no_answer(&anyhow::anyhow!("the signature of the file list is wrong")));
+    }
 
     fn me() -> Ident {
         Ident { product: "vibeplay".into(), machine: "game".into(), channel: "beta".into(), version: "1.0.0".into() }

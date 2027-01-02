@@ -280,6 +280,9 @@ pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
             write_uboot_slot(esp, &other, &got_files)?;
             progress(bus, format!("changing the boot order, the next start tries slot {other}"), format!("改启动的顺序，下次开机先试槽 {other}"));
             switch_uboot(esp, env, &other, &slot)?;
+            // 开机固件现在就换，新系统第一次起来就用上它，人不用多重启一次（ADR 0093）。
+            nix_sync();
+            crate::bootfw::install(esp, &other).await;
         }
         _ => {
             write_systemd_slot(esp, &other, &got_files)?;
